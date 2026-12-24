@@ -6,12 +6,15 @@ import re
 from pathlib import Path
 from lxml import etree
 
+from textutil import apply_replacements, count_occurrences
+
 
 def _apply_replacements(text: str, mapping: dict) -> str:
-    """Apply all original→anonymized replacements to text. Longer originals first to avoid partial matches."""
-    for original, anonymized in sorted(mapping.items(), key=lambda x: len(x[0]), reverse=True):
-        text = text.replace(original, anonymized)
-    return text
+    return apply_replacements(text, mapping)
+
+
+def _count(text: str, mapping: dict) -> int:
+    return sum(count_occurrences(text, orig) for orig in mapping)
 
 
 def write_pdf(src_path: str, out_path: str, mapping: dict) -> int:
@@ -32,7 +35,7 @@ def write_pdf(src_path: str, out_path: str, mapping: dict) -> int:
         for page in pdf.pages:
             t = page.extract_text() or ''
             new_t = _apply_replacements(t, mapping)
-            replaced_count += sum(t.count(orig) for orig in mapping)
+            replaced_count += _count(t, mapping)
             pages_text.append(new_t)
 
     # Write anonymized text extraction
@@ -59,7 +62,7 @@ def write_hwpx(src_path: str, out_path: str, mapping: dict) -> int:
                     try:
                         text = data.decode('utf-8')
                         new_text = _apply_replacements(text, mapping)
-                        replaced_count += sum(text.count(orig) for orig in mapping)
+                        replaced_count += _count(text, mapping)
                         data = new_text.encode('utf-8')
                     except UnicodeDecodeError:
                         pass  # binary xml, leave as-is
@@ -79,7 +82,7 @@ def write_hwp(src_path: str, out_path: str, mapping: dict) -> int:
     try:
         text = read_hwp(src_path)
         new_text = _apply_replacements(text, mapping)
-        replaced_count = sum(text.count(orig) for orig in mapping)
+        replaced_count = _count(text, mapping)
 
         out_p = Path(out_path)
         txt_out = out_p.with_suffix('.anonymized.txt')

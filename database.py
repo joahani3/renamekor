@@ -48,6 +48,13 @@ def init_db():
                 anonymized TEXT NOT NULL,
                 UNIQUE(run_id, original)
             );
+
+            CREATE TABLE IF NOT EXISTS cancellations (
+                run_id INTEGER NOT NULL REFERENCES runs(id),
+                file_path TEXT NOT NULL,
+                original TEXT NOT NULL,
+                UNIQUE(run_id, file_path, original)
+            );
         """)
 
 
@@ -103,3 +110,21 @@ def get_run_detail(run_id: int):
             "SELECT * FROM mapping WHERE run_id=? ORDER BY entity_type, anonymized", (run_id,)
         ).fetchall()
         return run, files, mapping
+
+
+def get_cancellations(run_id: int) -> set:
+    """원복(치환 취소)된 (파일 상대경로, 원문) 쌍."""
+    with get_connection() as conn:
+        rows = conn.execute(
+            "SELECT file_path, original FROM cancellations WHERE run_id=?", (run_id,)
+        ).fetchall()
+        return {(r['file_path'], r['original']) for r in rows}
+
+
+def set_cancellations(run_id: int, pairs: set):
+    with get_connection() as conn:
+        conn.execute("DELETE FROM cancellations WHERE run_id=?", (run_id,))
+        conn.executemany(
+            "INSERT OR IGNORE INTO cancellations (run_id, file_path, original) VALUES (?,?,?)",
+            [(run_id, p, o) for p, o in pairs],
+        )

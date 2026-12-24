@@ -1,6 +1,19 @@
 """Korean PII detection patterns."""
 import re
 
+from dictdata import (
+    SURNAMES_1, SURNAMES_2, GIVEN_SYLLABLES, PERSON_ROLES, NAME_TITLES,
+    COMMON_NOUNS, COLLISION_WORDS, SIDO, SIGUNGU,
+)
+
+# ─────────────────────────────────────────────
+# 조사 (이름 뒤에 붙는 형태 — 단어 경계 판정용)
+# ─────────────────────────────────────────────
+JOSA = (
+    '에게서|에게|한테|께서|으로|에서|부터|까지|이라|라고|이며|이고|이다|'
+    '은|는|이|가|을|를|의|와|과|도|만|에|로|씨|님|야|아'
+)
+
 # ─────────────────────────────────────────────
 # 주민등록번호
 # ─────────────────────────────────────────────
@@ -16,7 +29,7 @@ RRN_PATTERN = re.compile(
 # (주)ㅇㅇ / (유)ㅇㅇ / 주식회사 ㅇㅇ / 유한회사 ㅇㅇ
 COMPANY_PREFIX_PATTERN = re.compile(
     r'(?:'
-    r'\(주\)|\(유\)|\(합\)|\(사\)|'
+    r'\(주\)|\(유\)|\(합\)|\(사\)|㈜|㈔|㈲|'
     r'주식회사\s*|유한회사\s*|합명회사\s*|합자회사\s*|'
     r'사단법인\s*|재단법인\s*|사회적협동조합\s*|협동조합\s*|'
     r'농업회사법인\s*|의료법인\s*'
@@ -26,14 +39,20 @@ COMPANY_PREFIX_PATTERN = re.compile(
 )
 
 # 업체명 컨텍스트 — "업체 'ㅇㅇㅇ'", "업체명: ㅇㅇ", "상호: ㅇㅇ"
+_STRONG_LABELS = r'(?:상호|회사명|거래처|납품처|시공업체|용역업체|대행사|에이전시|개인사업자)'
+# 일반 단어로도 자주 쓰이는 라벨: 콜론·따옴표 또는 '~명' 형태일 때만 인정
+_GENERIC_LABELS = r'(?:업체|사업체|사업장|점포|가게|매장|브랜드|법인|사업자)'
 COMPANY_CONTEXT_PATTERN = re.compile(
-    r'(?:업체|상호|회사명|사업체|사업장|점포|가게|매장|브랜드|'
-    r'거래처|납품처|시공업체|용역업체|대행사|에이전시|개인사업자|법인|사업자)'
-    r'(?:명)?'
-    r'[\s:：]*'
-    r'[\'\'\"\"\'\"『「【\[]?'
+    # 라벨은 단어 시작에서만 인정 ("사법인공지능"의 '법인', "개발사업자"의 '사업자' 제외)
+    r'(?<![가-힣A-Za-z0-9])'
+    r'(?:'
+    rf'{_STRONG_LABELS}(?:명)?(?:\s*[:：]\s*|\s+|(?=[\'\"『「【\[]))'
+    r'|'
+    rf'{_GENERIC_LABELS}(?:명\s+|(?:명)?\s*[:：]\s*|(?:명)?(?=[\'\"『「【\[]))'
+    r')'
+    r'[\'\"『「【\[]?'
     r'([가-힣A-Za-z0-9&·\s\(\)]{2,20}?)'
-    r'[\'\'\"\"\'\"』「】\]]?'
+    r'[\'\"』」】\]]?'
     r'(?=[^\w가-힣]|$)',
     re.UNICODE
 )
@@ -107,9 +126,10 @@ NON_NAME_WORDS = {
     '주식회사', '유한회사', '합명회사', '합자회사', '사단법인', '재단법인',
 }
 
-KOREAN_SURNAMES = set('김이박최정강조윤장임한오서신권황안송류전홍고문양손배백허유남심노정하곽성차주우구신임나전민유류진지엄채원천방공강현함변염여추도소석선설마길주연방위표명기반라')
 
-POSTPOSITIONS = set('은는이가을를의과와도만뿐')
+KOREAN_SURNAMES = SURNAMES_1  # 하위 호환 (복성은 SURNAMES_2)
+
+POSTPOSITIONS = set('은는이가을를의과와도만뿐로에서')
 
 
 def build_name_pattern():
@@ -124,8 +144,9 @@ def build_name_pattern():
 
 NAME_PATTERN = build_name_pattern()
 
+_TITLE_GRP = '|'.join(re.escape(t) for t in sorted(NAME_TITLES, key=len, reverse=True))
 STANDALONE_NAME_PATTERN = re.compile(
-    r'\b([가-힣]{2,4})\s*(?:님|씨|귀하|선생|부장|과장|차장|사원|이사|대표)',
+    rf'(?<![가-힣])([가-힣]{{2,4}})\s*(?:{_TITLE_GRP})(?:{JOSA})?(?![가-힣])',
     re.UNICODE
 )
 
@@ -155,8 +176,91 @@ ROAD_ONLY_PATTERN = re.compile(
     re.UNICODE
 )
 
+
+
 # ─────────────────────────────────────────────
-# 전화번호 / 이메일 (참고용)
+# 이름 후보 (성씨 + 이름 음절) / 역할어 + 이름
 # ─────────────────────────────────────────────
-PHONE_PATTERN = re.compile(r'\b(?:0\d{1,2})-?(\d{3,4})-?(\d{4})\b', re.UNICODE)
-EMAIL_PATTERN = re.compile(r'\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b')
+_SUR_1 = '[' + ''.join(sorted(SURNAMES_1)) + ']'
+_SUR_2 = '(?:' + '|'.join(sorted(SURNAMES_2)) + ')'
+_GIV = '[' + ''.join(sorted(GIVEN_SYLLABLES)) + ']'
+_NAME_CORE = rf'(?:{_SUR_1}{_GIV}{_GIV}|{_SUR_2}{_GIV}{{1,2}})'
+
+# "직원 김철수", "피해자 이영희는"
+_ROLE_GRP = '|'.join(re.escape(r) for r in sorted(PERSON_ROLES, key=len, reverse=True))
+ROLE_NAME_PATTERN = re.compile(
+    rf'(?<![가-힣])(?:{_ROLE_GRP})\s*[:：]?\s*({_NAME_CORE})(?:{JOSA})?(?![가-힣])',
+    re.UNICODE
+)
+
+# 라벨 없는 3~4글자 이름 후보
+BARE_NAME_PATTERN = re.compile(
+    rf'(?<![가-힣])({_NAME_CORE})(?:{JOSA})?(?![가-힣])',
+    re.UNICODE
+)
+
+# ─────────────────────────────────────────────
+# 연락처 / 식별번호
+# ─────────────────────────────────────────────
+# 전화번호: 하이픈·점·공백 구분 또는 휴대폰 연속 숫자
+PHONE_PATTERN = re.compile(
+    r'(?<![\d-])(?:0\d{1,2}[-.\s]\d{3,4}[-.\s]\d{4}|01[016789]\d{7,8}|0[3-6]\d{8,9}(?!\d))(?![\d-])',
+)
+EMAIL_PATTERN = re.compile(r'(?<![A-Za-z0-9._%+\-])[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}')
+
+# 계좌번호: 은행명 또는 '계좌/입금/송금' 문맥 뒤의 하이픈 숫자열
+_BANKS = (
+    r'(?:국민|신한|우리|하나|농협|기업|SC제일|제일|씨티|카카오뱅크|카카오|케이뱅크|토스뱅크|'
+    r'새마을금고|신협|우체국|수협|산업|부산|대구|광주|전북|경남|제주|IBK|KB|NH)'
+)
+ACCOUNT_PATTERN = re.compile(
+    rf'(?:{_BANKS}(?:은행)?|계좌(?:번호)?|입금(?:계좌)?|송금(?:계좌)?)'
+    r'\s*[:：]?\s*(?:[가-힣]{2,6}은행\s*)?'
+    r'(\d{2,6}(?:-\d{2,8}){1,4}|\d{10,14})(?!\d)',
+)
+
+# 사업자등록번호 123-45-67890
+BIZNO_PATTERN = re.compile(r'(?<![\d-])(\d{3}-\d{2}-\d{5})(?![\d-])')
+
+# 차량번호 12가3456 / 123가4567
+CAR_PATTERN = re.compile(
+    r'(?<!\d)(\d{2,3}\s?[가나다라마거너더러머버서어저고노도로모보소오조구누두루무부수우주하허호배]\s?\d{4})(?!\d)'
+)
+
+# ─────────────────────────────────────────────
+# 행정구역 사전 기반 주소 (시·도 생략 형태 포함)
+# ─────────────────────────────────────────────
+_SIGUNGU_GRP = '|'.join(sorted(SIGUNGU, key=len, reverse=True))
+_SIDO_GRP = '|'.join(sorted(SIDO, key=len, reverse=True))
+ADDRESS_DICT_PATTERN = re.compile(
+    rf'(?<![가-힣])(?:(?:{_SIDO_GRP})\s*)?(?:{_SIGUNGU_GRP})'
+    r'(?:\s+[가-힣]+구)?'
+    r'(?:\s*[가-힣0-9]+(?:읍|면|동|가|리))?'
+    r'(?:\s+[가-힣0-9]+(?:대로|로|길)(?:\s*\d+번길)?)?'
+    r'(?:\s*\d+(?:-\d+)?(?:\s*번지)?)?'
+    r'(?:\s*\d+층)?(?:\s*\d+호)?'
+    r'(?![가-힣])',
+    re.UNICODE
+)
+
+
+# ─────────────────────────────────────────────
+# 검증 함수
+# ─────────────────────────────────────────────
+def valid_rrn(s: str) -> bool:
+    """주민/외국인등록번호 형식 검증 (생년월일·성별 자리). 체크섬은 가명 번호 허용을 위해 보지 않는다."""
+    d = re.sub(r'\D', '', s)
+    if len(d) != 13:
+        return False
+    mm, dd, g = int(d[2:4]), int(d[4:6]), d[6]
+    return 1 <= mm <= 12 and 1 <= dd <= 31 and g in '12345678'
+
+
+def valid_bizno(s: str) -> bool:
+    """사업자등록번호 체크섬 검증."""
+    d = re.sub(r'\D', '', s)
+    if len(d) != 10:
+        return False
+    w = [1, 3, 7, 1, 3, 7, 1, 3, 5]
+    t = sum(int(d[i]) * w[i] for i in range(9)) + (int(d[8]) * 5) // 10
+    return (10 - t % 10) % 10 == int(d[9])

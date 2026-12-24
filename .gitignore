@@ -8,3 +8,7 @@ dist/
 .pytest_cache/
 icon.ico
 make_icon.py
+
+build_*/
+dist_*/
+*.zip
