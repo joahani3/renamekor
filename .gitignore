@@ -1,0 +1,10 @@
+﻿__pycache__/
+*.pyc
+*.pyo
+build/
+dist/
+*.spec.bak
+*.egg-info/
+.pytest_cache/
+icon.ico
+make_icon.py
