@@ -10,8 +10,9 @@ import tkinter as tk
 
 import database as db
 import userdict
-from writers import write_file
-from engine import AnonymizationEngine
+from writers import write_file, plan_outputs
+from engine import AnonymizationEngine, folder_conflict
+from review import ReviewDialog
 from readers import SUPPORTED_EXTENSIONS
 
 
@@ -27,10 +28,14 @@ FONT_MONO = ("Consolas", 11)
 TYPE_LABELS = {
     'name': '이름', 'rrn': '주민번호', 'address': '주소', 'company': '법인/업체',
     'phone': '전화번호', 'email': '이메일', 'account': '계좌번호', 'bizno': '사업자번호', 'car': '차량번호',
+    'court': '법원명', 'agency': '수사기관', 'caseno': '사건번호',
+    'birth': '생년월일', 'idno': '여권·면허',
 }
 TYPE_COLORS = {
     'name': '#2ecc71', 'rrn': '#e74c3c', 'address': '#3498db', 'company': '#f39c12',
     'phone': '#1abc9c', 'email': '#9b59b6', 'account': '#e67e22', 'bizno': '#f1c40f', 'car': '#7f8c8d',
+    'court': '#5dade2', 'agency': '#48c9b0', 'caseno': '#d98880',
+    'birth': '#af7ac5', 'idno': '#cd6155',
     '?': '#95a5a6',
 }
 
@@ -40,7 +45,7 @@ class RenamekorApp(ctk.CTk):
         super().__init__()
         db.init_db()
 
-        self.title("개인정보 익명화 도구 v1.3")
+        self.title("개인정보 익명화 도구 v1.4")
         self.geometry("1100x720")
         self.minsize(900, 600)
 
@@ -110,13 +115,17 @@ class RenamekorApp(ctk.CTk):
         opt2.pack(fill="x", padx=10, pady=(0, 6))
         ctk.CTkLabel(opt2, text="추가 항목:", font=FONT_BOLD).pack(side="left", padx=(0, 8))
         self._opt_extra = {}
-        for key, label in [('phone', '전화번호'), ('email', '이메일'), ('account', '계좌번호'),
-                           ('bizno', '사업자번호'), ('car', '차량번호')]:
+        opt3 = ctk.CTkFrame(parent, fg_color="transparent")
+        opt3.pack(fill="x", padx=10, pady=(0, 6))
+        for row, key, label in [(opt2, 'phone', '전화번호'), (opt2, 'email', '이메일'), (opt2, 'account', '계좌번호'),
+                                (opt2, 'bizno', '사업자번호'), (opt2, 'car', '차량번호'),
+                                (opt3, 'court', '법원명'), (opt3, 'agency', '수사기관'), (opt3, 'caseno', '사건번호'),
+                                (opt3, 'birth', '생년월일'), (opt3, 'idno', '여권·면허')]:
             var = ctk.BooleanVar(value=True)
             self._opt_extra[key] = var
-            ctk.CTkCheckBox(opt2, text=label, variable=var, font=FONT_NORMAL).pack(side="left", padx=8)
+            ctk.CTkCheckBox(row, text=label, variable=var, font=FONT_NORMAL).pack(side="left", padx=8)
         self._opt_bare_name = ctk.BooleanVar(value=False)
-        ctk.CTkCheckBox(opt2, text="라벨 없는 이름 추정(오탐 가능)", variable=self._opt_bare_name,
+        ctk.CTkCheckBox(opt3, text="반복되는 이름 후보는 미리 선택", variable=self._opt_bare_name,
                         font=FONT_NORMAL).pack(side="left", padx=(20, 8))
 
         # --- File list ---
@@ -157,7 +166,7 @@ class RenamekorApp(ctk.CTk):
         btn_frame = ctk.CTkFrame(parent, fg_color="transparent")
         btn_frame.pack(fill="x", padx=10, pady=(0, 8))
 
-        self._start_btn = ctk.CTkButton(btn_frame, text="▶ 익명화 시작", font=FONT_TITLE,
+        self._start_btn = ctk.CTkButton(btn_frame, text="▶ 스캔 후 검토", font=FONT_TITLE,
                                          height=40, command=self._start_processing)
         self._start_btn.pack(side="right", padx=4)
 
@@ -382,6 +391,9 @@ class RenamekorApp(ctk.CTk):
         if not out_folder:
             messagebox.showerror("오류", "출력 폴더를 선택해주세요.")
             return
+        if folder_conflict(in_folder, out_folder):
+            messagebox.showerror("오류", "입력 폴더와 출력 폴더는 서로 같거나 포함 관계일 수 없습니다.")
+            return
 
         options = {
             'name': self._opt_name.get(),
@@ -402,40 +414,69 @@ class RenamekorApp(ctk.CTk):
         self._progress_bar.set(0)
         self._log_clear()
 
-        run_id = db.create_run(in_folder, out_folder, options)
-        self._current_run_id = run_id
-
-        t = threading.Thread(
-            target=self._run_worker,
-            args=(in_folder, out_folder, options, run_id),
-            daemon=True
-        )
-        t.start()
+        ud = userdict.load()
+        engine = AnonymizationEngine({**options,
+                                      'user_include': ud['include'],
+                                      'user_exclude': ud['exclude']})
+        threading.Thread(target=self._scan_worker,
+                         args=(engine, in_folder, out_folder, options), daemon=True).start()
 
     def _stop_processing(self):
         self._running = False
         self._log_msg("⚠ 중지 요청 (현재 파일 완료 후 중단)")
 
-    def _run_worker(self, in_folder, out_folder, options, run_id):
-        ud = userdict.load()
-        engine = AnonymizationEngine({**options,
-                                      'user_include': ud['include'],
-                                      'user_exclude': ud['exclude']})
-        file_results = []
+    def _progress(self, current, total, name, phase):
+        if not self._running and phase != 'done':
+            return
+        pct = current / total if total > 0 else 0
+        self.after(0, lambda: self._progress_bar.set(pct))
+        self.after(0, lambda: self._status_label.configure(text=name))
 
-        def progress(current, total, name, phase):
-            if not self._running and phase != 'done':
-                return
-            pct = current / total if total > 0 else 0
-            self.after(0, lambda: self._progress_bar.set(pct))
-            self.after(0, lambda: self._status_label.configure(text=name))
+    # 1단계: 스캔
+    def _scan_worker(self, engine, in_folder, out_folder, options):
+        try:
+            items = engine.scan(in_folder, out_folder, progress_cb=self._progress)
+            self.after(0, lambda: self._open_review(engine, items, in_folder, out_folder, options))
+        except Exception as e:
+            self.after(0, lambda m=f"❌ 오류: {e}": self._abort(m))
 
+    def _open_review(self, engine, items, in_folder, out_folder, options):
+        if not engine._files:
+            self._abort("처리할 파일이 없습니다.")
+            return
+        for path, err in engine._scan_errors.items():
+            self._log_msg(f"✗ 읽기 실패: {Path(path).name} [{err}]")
+        self._status_label.configure(text="검토 대기 중")
+        self._review = ReviewDialog(
+            self, items, engine.describe, TYPE_LABELS,
+            on_confirm=lambda chosen: self._start_write(engine, chosen, in_folder, out_folder, options),
+            on_cancel=lambda: self._abort("취소했습니다. 출력 파일은 만들지 않았습니다."))
+
+    def _abort(self, msg):
+        self._running = False
+        self._start_btn.configure(state="normal")
+        self._stop_btn.configure(state="disabled")
+        self._progress_bar.set(0)
+        self._status_label.configure(text="대기 중")
+        self._log_msg(msg)
+
+    # 2단계: 검토에서 고른 항목으로 처리
+    def _start_write(self, engine, chosen, in_folder, out_folder, options):
+        engine.select(chosen)
+        self._running = True
+        run_id = db.create_run(in_folder, out_folder, options)
+        self._current_run_id = run_id
+        threading.Thread(target=self._write_worker,
+                         args=(engine, out_folder, run_id), daemon=True).start()
+
+    def _write_worker(self, engine, out_folder, run_id):
         def file_done(result):
-            file_results.append(result)
             icon = "✓" if result['status'] == 'ok' else "✗"
             msg = f"{icon} {result['filename']} — {result['count']}건 처리"
             if result['status'] == 'error':
                 msg += f" [{result.get('error', '')}]"
+            elif result['output'].endswith('.txt'):
+                msg += " (텍스트본만 생성)"
             self.after(0, lambda m=msg: self._log_msg(m))
             self.after(0, lambda r=result: db.save_file_result(
                 run_id, r['filename'], r['path'], r['status'],
@@ -443,9 +484,7 @@ class RenamekorApp(ctk.CTk):
             ))
 
         try:
-            summary = engine.run(in_folder, out_folder,
-                                  progress_cb=progress,
-                                  file_done_cb=file_done)
+            summary = engine.process(out_folder, progress_cb=self._progress, file_done_cb=file_done)
 
             # Save mapping to DB
             for original, anonymized in summary['mapping'].items():
@@ -461,7 +500,7 @@ class RenamekorApp(ctk.CTk):
             self.after(0, lambda m=msg: self._log_msg(m))
             self.after(0, self._on_run_done)
         except Exception as e:
-            self.after(0, lambda: self._log_msg(f"❌ 오류: {e}"))
+            self.after(0, lambda m=f"❌ 오류: {e}": self._log_msg(m))
             self.after(0, self._on_run_done)
 
     def _on_run_done(self):
@@ -623,6 +662,7 @@ class RenamekorApp(ctk.CTk):
 
         run, files, mapping = db.get_run_detail(run_id)
         full_map = {m['original']: m['anonymized'] for m in mapping}
+        plan = plan_outputs([f['file_path'] for f in files], full_map)
         new_saved = set(saved)
         errors, done = [], 0
         self.configure(cursor="watch"); self.update_idletasks()
@@ -632,7 +672,7 @@ class RenamekorApp(ctk.CTk):
                 if p not in changed_files or f['status'] != 'ok':
                     continue
                 src = Path(run['input_folder']) / p
-                out = Path(run['output_folder']) / p
+                out = Path(run['output_folder']) / plan[p]
                 file_map = {o: an for o, an in full_map.items() if (p, o) not in desired}
                 try:
                     write_file(str(src), str(out), file_map)

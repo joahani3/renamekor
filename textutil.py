@@ -7,14 +7,23 @@ from patterns import JOSA
 _HANGUL_ONLY = re.compile(r'^[가-힣]+$')
 
 
+# 2글자 단어 뒤에 붙어도 같은 단어로 보는 조사·접미
+_SUFFIX = JOSA + '|님|씨|측|입니|였|이었|처럼|보다|마저|조차'
+
+
 @lru_cache(maxsize=4096)
 def _matcher(original: str):
-    """짧은 순한글(이름 등)은 앞뒤 한글 글자와 붙어 있으면 매칭하지 않는다.
-    예) '이영'은 '이영희'·'경이영향' 안에서는 치환하지 않고, '이영이/이영은' 같은 조사 결합은 허용.
+    """2글자 순한글은 다른 단어의 일부일 수 있어 경계를 본다
+    (예: '이영'은 '이영희'·'경이영향' 안에서는 치환하지 않는다).
+    3글자 이상은 뒤에 무엇이 붙어도 치환한다 — 남기는 것(유출)보다 더 바꾸는 편이 안전하다.
+    숫자로 시작/끝나는 원문은 더 긴 숫자의 일부를 건드리지 않는다.
     """
-    if _HANGUL_ONLY.match(original) and len(original) <= 4:
-        return re.compile(rf'(?<![가-힣]){re.escape(original)}(?=(?:{JOSA})?(?![가-힣]))')
-    return re.compile(re.escape(original))
+    esc = re.escape(original)
+    if _HANGUL_ONLY.match(original) and len(original) <= 2:
+        return re.compile(rf'(?<![가-힣]){esc}(?=(?:{_SUFFIX})|(?![가-힣]))')
+    head = r'(?<!\d)' if original[0].isdigit() else ''
+    tail = r'(?!\d)' if original[-1].isdigit() else ''
+    return re.compile(head + esc + tail)
 
 
 def count_occurrences(text: str, original: str) -> int:
@@ -35,3 +44,11 @@ def apply_replacements(text: str, mapping: dict) -> str:
         return text
     rx, anons = _combined(tuple(mapping.items()))
     return rx.sub(lambda m: anons[m.lastindex - 1], text)
+
+
+def find_spans(text: str, mapping: dict):
+    """(시작, 끝, 가명) 목록. 문단 안에서 나뉜 글자를 치환할 때 쓴다."""
+    if not mapping:
+        return []
+    rx, anons = _combined(tuple(mapping.items()))
+    return [(m.start(), m.end(), anons[m.lastindex - 1]) for m in rx.finditer(text)]

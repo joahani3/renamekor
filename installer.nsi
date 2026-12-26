@@ -5,7 +5,7 @@ Unicode True
 
 !define APP_NAME      "개인정보 익명화 도구"
 !define APP_EXE       "renamekor.exe"
-!define APP_VERSION   "1.0.0"
+!define APP_VERSION   "1.4.0"
 !define APP_DIR       "renamekor"
 !define PUBLISHER     ""
 !define INSTALL_KEY   "Software\Microsoft\Windows\CurrentVersion\Uninstall\renamekor"

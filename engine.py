@@ -5,7 +5,7 @@ Scans all files, builds a consistent mapping, then applies replacements.
 import re
 import threading
 from collections import Counter
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Callable, Dict, List, Tuple
 
 from patterns import (
@@ -18,9 +18,13 @@ from patterns import (
     PHONE_PATTERN, EMAIL_PATTERN, ACCOUNT_PATTERN, BIZNO_PATTERN, CAR_PATTERN,
     NON_NAME_WORDS, KOREAN_SURNAMES, SURNAMES_2, POSTPOSITIONS,
     COMMON_NOUNS, COLLISION_WORDS, valid_rrn, valid_bizno,
+    COURT_PATTERN, CASENO_PATTERN, normalize_court, normalize_caseno,
+    UNIT_PATTERN, LOOSE_ROAD_PATTERN, ROAD_STOPWORDS, BIRTH_PATTERN, IDNO_PATTERN,
+    LOOSE_IDNO_PATTERN, STRONG_ROLE_PATTERN, CONTEXT_NAME_PATTERN,
+    AGENCY_PATTERN, HEADER_NAME_PATTERN, CELL_NAME_PATTERN, SIDO, SIGUNGU,
 )
 from readers import read_file, SUPPORTED_EXTENSIONS
-from writers import write_file
+from writers import write_file, plan_outputs
 from textutil import count_occurrences
 
 # 엔티티 유형별 가명 접두/접미 형식
@@ -34,7 +38,24 @@ _ANON_FORMAT = {
     'account': '[계좌{}]',
     'bizno':   '[사업자{}]',
     'car':     '[차량{}]',
+    'court':   '법원{}',
+    'agency':  '기관{}',
+    'caseno':  '[사건{}]',
+    'birth':   '[생일{}]',
+    'idno':    '[번호{}]',
 }
+
+
+def folder_conflict(input_folder: str, output_folder: str) -> bool:
+    """입력·출력 폴더가 같거나 한쪽이 다른 쪽 안에 있으면 True (원본 덮어쓰기·재처리 방지)."""
+    a, b = Path(input_folder).resolve(), Path(output_folder).resolve()
+    return a == b or a in b.parents or b in a.parents
+
+
+# 사건 서면에 자주 나오는, 이름처럼 보이는 말
+_NOT_NAMES = {'변제한', '변제액', '변제금', '추가로', '민사부', '형사부', '주시기', '편취액', '피해액',
+              '피해금', '송금액', '투자금', '원리금', '수익금', '피해자', '공소장', '신청서', '진정서'}
+_NOT_NAME_STEMS = {'사실', '금원', '사정', '방법', '기간', '주장', '신청', '정도', '금액', '원인', '사유', '소장'}
 
 
 class AnonymizationEngine:
@@ -48,6 +69,11 @@ class AnonymizationEngine:
         self.do_account = options.get('account', True)
         self.do_bizno   = options.get('bizno', True)
         self.do_car     = options.get('car', True)
+        self.do_court   = options.get('court', True)
+        self.do_agency  = options.get('agency', True)
+        self.do_caseno  = options.get('caseno', True)
+        self.do_birth   = options.get('birth', True)
+        self.do_idno    = options.get('idno', True)
         # 라벨 없는 이름 추정(오탐 가능): 같은 파일에서 2회 이상 나온 후보만 채택
         self.do_bare_name = options.get('bare_name', False)
 
@@ -58,7 +84,14 @@ class AnonymizationEngine:
         self._mapping:  Dict[str, str] = {}
         self._type_map: Dict[str, str] = {}
         self._counters = {t: 0 for t in _ANON_FORMAT}
-        self._company_core: Dict[str, str] = {}
+        self._alias: Dict[tuple, str] = {}   # 표기만 다른 같은 대상 → 같은 가명
+        self._scan_errors: Dict[str, str] = {}
+        self._loose: Dict[str, str] = {}        # 확실하지 않은 후보 → 유형
+        self._variant: Dict[str, str] = {}      # '동훈' → '마동훈' (같은 가명)
+        self._texts: Dict[str, str] = {}        # 파일 → 본문(+파일명)
+        self._files: List[str] = []
+        self._rels: List[str] = []
+        self._in_p = None
         self._lock = threading.Lock()
 
     # ------------------------------------------------------------------
@@ -74,15 +107,19 @@ class AnonymizationEngine:
             if entity_type == 'company':
                 # '주식회사 한빛상사'와 '한빛상사'는 같은 업체로 보고 같은 가명을 쓴다
                 core = _COMPANY_PREFIX_STRIP.sub('', original).strip() or original
-                anon = self._company_core.get(core)
-            else:
-                anon = None
+            elif entity_type == 'court':
+                core = normalize_court(original)
+            elif entity_type == 'caseno':
+                core = normalize_caseno(original)
+            anon = self._alias.get((entity_type, core)) if core else None
+            if entity_type == 'name' and self._variant.get(original) in self._mapping:
+                anon = self._mapping[self._variant[original]]
             if anon is None:
                 count = self._counters[entity_type]
                 self._counters[entity_type] += 1
                 anon = _ANON_FORMAT[entity_type].format(_alpha_label(count))
-                if core is not None:
-                    self._company_core[core] = anon
+                if core:
+                    self._alias[(entity_type, core)] = anon
             self._mapping[original] = anon
             self._type_map[original] = entity_type
             return anon
@@ -104,6 +141,19 @@ class AnonymizationEngine:
             if word and word in text:
                 self._get_or_create(word, etype)
 
+        # 법원명·사건번호는 업체명 등으로 잘못 분류되지 않도록 먼저 등록
+        if self.do_court:
+            for m in COURT_PATTERN.finditer(text):
+                self._get_or_create(m.group(0), 'court')
+
+        if self.do_agency:
+            for m in AGENCY_PATTERN.finditer(text):
+                self._get_or_create(m.group(0), 'agency')
+
+        if self.do_caseno:
+            for m in CASENO_PATTERN.finditer(text):
+                self._get_or_create(m.group(0), 'caseno')
+
         if self.do_company:
             self._extract_companies(text)
 
@@ -117,6 +167,16 @@ class AnonymizationEngine:
 
         if self.do_address:
             self._extract_addresses(text)
+
+        if self.do_birth:
+            for m in BIRTH_PATTERN.finditer(text):
+                self._get_or_create((m.group(1) or m.group(2)).strip(), 'birth')
+
+        if self.do_idno:
+            for m in IDNO_PATTERN.finditer(text):
+                self._get_or_create(m.group(1), 'idno')
+            for m in LOOSE_IDNO_PATTERN.finditer(text):
+                self._suggest(m.group(1), 'idno')
 
         if self.do_phone:
             for m in PHONE_PATTERN.finditer(text):
@@ -143,7 +203,22 @@ class AnonymizationEngine:
             for m in CAR_PATTERN.finditer(text):
                 self._get_or_create(m.group(1), 'car')
 
+    def _suggest(self, word: str, entity_type: str):
+        # '금원을'·'사실이' 같은 '일반 단어+조사'는 이름 후보에서 제외
+        if entity_type == 'name' and (word in _NOT_NAMES or word[-1] in '을를' or
+                                      (word[-1] in '은는이가' and word[:-1] in _NOT_NAME_STEMS)):
+            return
+        if word not in self._exclude:
+            self._loose.setdefault(word, entity_type)
+
     def _extract_names(self, text: str):
+        # 0) 판결문 표제 뒤, 표의 한 칸에 적힌 이름
+        for pat, strict in ((HEADER_NAME_PATTERN, False), (CELL_NAME_PATTERN, True)):
+            for m in pat.finditer(text):
+                name = m.group(1)
+                if name not in _NOT_NAMES and name not in COLLISION_WORDS and _is_plausible_name(name, strict=strict):
+                    self._get_or_create(name, 'name')
+
         # 1) 명시적 라벨: "성명: 김철수", "원고 김철수"
         for m in NAME_PATTERN.finditer(text):
             name = _normalize_name(next((g for g in m.groups() if g), '').strip())
@@ -162,6 +237,23 @@ class AnonymizationEngine:
             if _is_plausible_name(name, strict=True):
                 self._get_or_create(name, 'name')
 
+        # 3-2) 대표이사·피고인 등 뒤: 드문 이름 음절도 인정. 조사로 끝나 애매하면 후보로만
+        for m in STRONG_ROLE_PATTERN.finditer(text):
+            name = m.group(1)
+            if _is_plausible_name(name) and name not in COLLISION_WORDS:
+                if name[-1] in POSTPOSITIONS:
+                    self._suggest(name, 'name')
+                else:
+                    self._get_or_create(name, 'name')
+
+        # 3-3) 라벨 없는 이름은 검토 후보로
+        for m in BARE_NAME_PATTERN.finditer(text):
+            if _is_plausible_name(m.group(1), strict=True):
+                self._suggest(m.group(1), 'name')
+        for m in CONTEXT_NAME_PATTERN.finditer(text):
+            if _is_plausible_name(m.group(1)) and m.group(1) not in COLLISION_WORDS:
+                self._suggest(m.group(1), 'name')
+
         # 4) 라벨 없는 후보 (옵션): 같은 파일에서 2회 이상 등장해야 채택
         if self.do_bare_name:
             counts = Counter(m.group(1) for m in BARE_NAME_PATTERN.finditer(text))
@@ -174,6 +266,10 @@ class AnonymizationEngine:
             name = _clean_company_name(raw)
             if name and len(name) >= 2:
                 self._get_or_create(name, 'company')
+                # '주식회사 다온테크'를 뒤에서 '다온테크'로만 쓰는 경우
+                core = _COMPANY_PREFIX_STRIP.sub('', name).strip()
+                if core != name and len(core) >= 3 and _clean_company_name(core) == core:
+                    self._get_or_create(core, 'company')
 
         # (주)ㅇㅇ / 주식회사 ㅇㅇ
         for m in COMPANY_PREFIX_PATTERN.finditer(text):
@@ -207,7 +303,7 @@ class AnonymizationEngine:
     def _extract_addresses(self, text: str):
         found = []
         # 도시명 포함 전체 주소 + 행정구역 사전 기반 (시·도 생략 형태 포함)
-        for pat in (ADDRESS_PATTERN, ADDRESS_DICT_PATTERN):
+        for pat in (ADDRESS_PATTERN, ADDRESS_DICT_PATTERN, UNIT_PATTERN):
             for m in pat.finditer(text):
                 addr = m.group(0).strip()
                 if addr and len(addr) >= 5:
@@ -218,6 +314,11 @@ class AnonymizationEngine:
             addr = m.group(0).strip()
             if addr and len(addr) >= 5:
                 found.append(addr)
+
+        for m in LOOSE_ROAD_PATTERN.finditer(text):
+            road = m.group(0).strip()
+            if not road.split()[0].rstrip('0123456789-').endswith(ROAD_STOPWORDS):
+                self._suggest(road, 'address')
 
         # 더 긴 주소에 포함된 짧은 주소는 중복 등록하지 않는다
         found = sorted(set(found), key=len, reverse=True)
@@ -231,18 +332,23 @@ class AnonymizationEngine:
     # ------------------------------------------------------------------
     # Processing
     # ------------------------------------------------------------------
-    def scan_files(self, file_paths: List[str], progress_cb: Callable = None):
+    def scan_files(self, file_paths: List[str], progress_cb: Callable = None, names: List[str] = None):
         for i, fp in enumerate(file_paths):
             try:
                 text = read_file(fp)
+                if names:  # 파일·폴더 이름에 든 사건번호 등도 탐지
+                    text += "\n" + " ".join(PurePath(names[i]).with_suffix('').parts)
+                self._texts[fp] = text
                 self._extract_entities(text)
-            except Exception:
-                pass
+            except Exception as e:
+                self._scan_errors[fp] = str(e)
             if progress_cb:
                 progress_cb(i + 1, len(file_paths), Path(fp).name, 'scan')
         return self.mapping
 
     def process_file(self, src_path: str, out_path: str) -> Tuple[int, List[dict]]:
+        if src_path in self._scan_errors:
+            raise RuntimeError(f"읽기 오류: {self._scan_errors[src_path]}")
         try:
             text = read_file(src_path)
         except Exception as e:
@@ -268,52 +374,110 @@ class AnonymizationEngine:
 
         return total, replacements
 
-    def run(self,
-            input_folder: str,
-            output_folder: str,
-            progress_cb: Callable = None,
-            file_done_cb: Callable = None) -> dict:
-        in_p  = Path(input_folder)
-        out_p = Path(output_folder)
-        out_p.mkdir(parents=True, exist_ok=True)
+    def scan(self, input_folder: str, output_folder: str, progress_cb: Callable = None) -> List[dict]:
+        """1단계: 파일을 읽어 검토할 항목 목록을 돌려준다. 파일은 아직 쓰지 않는다."""
+        if folder_conflict(input_folder, output_folder):
+            raise ValueError("입력 폴더와 출력 폴더는 서로 같거나 포함 관계일 수 없습니다.")
+        self._in_p = Path(input_folder)
 
         files = []
         for ext in SUPPORTED_EXTENSIONS:
-            files.extend(in_p.rglob(f'*{ext}'))
-        files = sorted(files)
+            files.extend(self._in_p.rglob(f'*{ext}'))
+        files = sorted(files, key=lambda f: str(f.relative_to(self._in_p)))
+        self._files = [str(f) for f in files]
+        self._rels = [str(f.relative_to(self._in_p)) for f in files]
 
-        if not files:
-            return {'files': [], 'mapping': {}, 'type_map': {}, 'total_replacements': 0}
-
-        file_paths = [str(f) for f in files]
-
-        if progress_cb:
-            progress_cb(0, len(files), '', 'scan_start')
-        self.scan_files(file_paths, progress_cb=lambda i, n, name, _: (
-            progress_cb(i, n * 2, f"[스캔] {name}", 'scan') if progress_cb else None
+        total = len(files) * 2
+        self.scan_files(self._files, names=self._rels, progress_cb=lambda i, n, name, _: (
+            progress_cb(i, total, f"[스캔] {name}", 'scan') if progress_cb else None
         ))
 
+        self._add_name_variants()
+        items = [self.describe(w, t, True) for w, t in self._type_map.items()]
+        for word, etype in self._loose.items():
+            # 이미 확정된 항목(또는 그 일부)은 후보에서 뺀다
+            if word not in self._variant and any(word in known for known in self._mapping):
+                continue
+            item = self.describe(word, etype, False)
+            if item['count']:
+                items.append(item)
+        return sorted(items, key=lambda x: (x['checked'], x['type'], x['word']))
+
+    def _add_name_variants(self):
+        """확정된 이름을 성이나 이름만으로 부르는 경우: '동훈 씨', '탁씨', '미경이'."""
+        text = "\n".join(self._texts.values())
+        names = [w for w, t in self._type_map.items() if t == 'name' and len(w) == 3 and w[:2] not in SURNAMES_2]
+        surnames = Counter(n[0] for n in names)
+        for full in names:
+            given = full[1:]
+            head = rf'(?<![가-힣]){re.escape(given)}'
+            variants = []
+            if re.search(head + r'[ \t]?씨', text):
+                variants.append((given, True))
+            elif re.search(head + r'(?:에게|이에게|이가|이는|이를|이의|한테)(?![가-힣])', text):
+                variants.append((given, False))
+            if surnames[full[0]] == 1 and re.search(rf'(?<![가-힣]){full[0]}씨', text):
+                variants.append((full[0] + '씨', True))
+            for word, sure in variants:
+                self._variant[word] = full
+                if self._type_map.get(word) == 'name':      # 먼저 잡혔으면 가명만 통일
+                    self._mapping[word] = self._mapping[full]
+                elif sure:
+                    self._get_or_create(word, 'name')
+                else:
+                    self._suggest(word, 'name')
+
+    def describe(self, word: str, etype: str, checked: bool) -> dict:
+        """검토 화면 한 줄: 전체 건수, 처음 나온 문맥과 파일."""
+        count, context, where = 0, '', ''
+        for fp, text in self._texts.items():
+            n = count_occurrences(text, word)
+            if n and not context:
+                i = text.find(word)
+                context = ' '.join(text[max(0, i - 20):i + len(word) + 20].split())
+                where = Path(fp).name
+            count += n
+        return {'word': word, 'type': etype, 'checked': checked,
+                'count': count, 'context': context, 'file': where}
+
+    def select(self, chosen: List[Tuple[str, str]]):
+        """검토에서 고른 (단어, 유형)만으로 가명 매핑을 다시 만든다."""
+        self._mapping, self._type_map, self._alias = {}, {}, {}
+        self._counters = {t: 0 for t in _ANON_FORMAT}
+        self._exclude = set()      # 검토 화면의 선택이 최종
+        # 전체 이름을 먼저 등록해야 '동훈' 같은 줄임이 같은 가명을 받는다
+        for word, etype in sorted(chosen, key=lambda x: -len(x[0])):
+            self._get_or_create(word, etype)
+
+    def process(self, output_folder: str,
+                progress_cb: Callable = None,
+                file_done_cb: Callable = None) -> dict:
+        """2단계: 매핑대로 출력 파일을 만든다."""
+        if folder_conflict(str(self._in_p), output_folder):
+            raise ValueError("입력 폴더와 출력 폴더는 서로 같거나 포함 관계일 수 없습니다.")
+        out_p = Path(output_folder)
+        out_p.mkdir(parents=True, exist_ok=True)
+        files, rels = self._files, self._rels
+
+        plan = plan_outputs(rels, self._mapping)
         results = []
         total_replacements = 0
-        for i, fp in enumerate(file_paths):
-            rel = Path(fp).relative_to(in_p)
-            out_file = str(out_p / rel)
-
+        for i, (fp, rel) in enumerate(zip(files, rels)):
+            name = PurePath(rel).name
             if progress_cb:
-                progress_cb(len(files) + i, len(files) * 2, f"[처리] {rel.name}", 'write')
+                progress_cb(len(files) + i, len(files) * 2, f"[처리] {name}", 'write')
 
             try:
-                count, replacements = self.process_file(fp, out_file)
+                count, replacements = self.process_file(fp, str(out_p / plan[rel]))
                 total_replacements += count
-                result = {'filename': rel.name, 'path': str(rel), 'status': 'ok',
+                result = {'filename': name, 'path': rel, 'output': plan[rel], 'status': 'ok',
                           'replacements': replacements, 'count': count}
-                if file_done_cb: file_done_cb(result)
-                results.append(result)
             except Exception as e:
-                result = {'filename': rel.name, 'path': str(rel), 'status': 'error',
+                result = {'filename': name, 'path': rel, 'status': 'error',
                           'error': str(e), 'replacements': [], 'count': 0}
-                if file_done_cb: file_done_cb(result)
-                results.append(result)
+            if file_done_cb:
+                file_done_cb(result)
+            results.append(result)
 
         if progress_cb:
             progress_cb(len(files) * 2, len(files) * 2, '완료', 'done')
@@ -324,6 +488,15 @@ class AnonymizationEngine:
             'type_map': self.type_map,
             'total_replacements': total_replacements,
         }
+
+    def run(self,
+            input_folder: str,
+            output_folder: str,
+            progress_cb: Callable = None,
+            file_done_cb: Callable = None) -> dict:
+        """검토 없이 확실한 항목만 바로 처리."""
+        self.scan(input_folder, output_folder, progress_cb)
+        return self.process(output_folder, progress_cb, file_done_cb)
 
 
 # ------------------------------------------------------------------
@@ -355,6 +528,8 @@ def _clean_company_name(raw: str) -> str:
     # 일반 명사(직원, 견적서, 피고인 ...)만으로 된 후보는 업체명이 아님
     tokens = name.split()
     if not tokens or all(t in COMMON_NOUNS or t in NON_NAME_WORDS for t in tokens):
+        return ''
+    if name in SIGUNGU or name in SIDO:     # '사업장: 마포구'의 지역명
         return ''
     return name
 

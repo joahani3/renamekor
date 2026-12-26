@@ -1,4 +1,4 @@
-# renamekor 빌드 스크립트
+﻿# renamekor 빌드 스크립트
 # 사용법: .\build.ps1
 
 $ErrorActionPreference = "Stop"
@@ -29,7 +29,7 @@ Write-Host "  빌드 크기: ${sizeMB} MB" -ForegroundColor Green
 
 # 4. 압축 ZIP 생성 (설치파일 대용)
 Write-Host "[3/4] ZIP 패키지 생성..." -ForegroundColor Yellow
-$zipName = "renamekor_v1.0.0_win64.zip"
+$zipName = "renamekor_v1.4.0_win64.zip"
 if (Test-Path $zipName) { Remove-Item $zipName -Force }
 Compress-Archive -Path $distPath -DestinationPath $zipName -CompressionLevel Optimal
 $zipSizeMB = [math]::Round((Get-Item $zipName).Length / 1MB, 1)
