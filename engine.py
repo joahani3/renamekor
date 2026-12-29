@@ -17,24 +17,24 @@ from patterns import (
     ROLE_NAME_PATTERN, BARE_NAME_PATTERN,
     PHONE_PATTERN, EMAIL_PATTERN, ACCOUNT_PATTERN, BIZNO_PATTERN, CAR_PATTERN,
     NON_NAME_WORDS, KOREAN_SURNAMES, SURNAMES_2, POSTPOSITIONS,
-    COMMON_NOUNS, COLLISION_WORDS, valid_rrn, valid_bizno,
+    COMMON_NOUNS, COLLISION_WORDS, SPACE_LABELS, UNIT_PATTERN, COMPLEX_PATTERN, STAMP_PATTERN,
+    valid_rrn, valid_bizno,
 )
+import ner
+import rules
+from textutil import apply_matches
 from readers import read_file, SUPPORTED_EXTENSIONS
 from writers import write_file
 from textutil import count_occurrences
 
-# 엔티티 유형별 가명 접두/접미 형식
-_ANON_FORMAT = {
-    'name':    '사람{}',
-    'rrn':     '[주민{}]',
-    'company': '업체{}',
-    'address': '주소{}',
-    'phone':   '[전화{}]',
-    'email':   '[메일{}]',
-    'account': '[계좌{}]',
-    'bizno':   '[사업자{}]',
-    'car':     '[차량{}]',
-}
+def folder_problem(input_folder: str, output_folder: str) -> str:
+    """출력 폴더로 쓸 수 없으면 이유를, 괜찮으면 빈 문자열을 돌려준다."""
+    src, out = Path(input_folder).resolve(), Path(output_folder).resolve()
+    if out == src:
+        return "출력 폴더가 입력 폴더와 같으면 원본이 손상됩니다. 다른 폴더를 선택해주세요."
+    if src in out.parents:
+        return "출력 폴더를 입력 폴더 안에 둘 수 없습니다. 바깥의 폴더를 선택해주세요."
+    return ""
 
 
 class AnonymizationEngine:
@@ -51,45 +51,78 @@ class AnonymizationEngine:
         # 라벨 없는 이름 추정(오탐 가능): 같은 파일에서 2회 이상 나온 후보만 채택
         self.do_bare_name = options.get('bare_name', False)
 
+        # NER 모델로 이름·업체명 보태기. 켰는데 모델을 못 읽으면 여기서 바로 실패한다
+        self.do_ner = options.get('ner', False)
+        if self.do_ner:
+            ner.load()
+        self._scan_errors: Dict[str, str] = {}
+
         # 사용자 사전
         self._include = [(w['word'], w['type']) for w in options.get('user_include', [])]
         self._exclude = set(options.get('user_exclude', []))
 
         self._mapping:  Dict[str, str] = {}
         self._type_map: Dict[str, str] = {}
-        self._counters = {t: 0 for t in _ANON_FORMAT}
+        self._labels_used = 0                       # 알파벳은 유형에 상관없이 겹치지 않게
+        self._same: Dict[tuple, str] = {}           # 띄어쓰기만 다른 표기 → 같은 알파벳
+        self._officials: set = set()                # 지금 읽는 문서의 법관·검사·변호사
+        self._parts = []                            # [(당사자란, 나머지)]
         self._company_core: Dict[str, str] = {}
         self._lock = threading.Lock()
 
     # ------------------------------------------------------------------
     # Mapping helpers
     # ------------------------------------------------------------------
+    def _next_label(self) -> str:
+        label = _alpha_label(self._labels_used)
+        self._labels_used += 1
+        return label
+
     def _get_or_create(self, original: str, entity_type: str):
         if original in self._exclude:
+            return None
+        if entity_type == 'name' and ''.join(original.split()) in self._officials:
+            return None
+        if entity_type == 'company' and rules.is_public_body(original):
             return None
         with self._lock:
             if original in self._mapping:
                 return self._mapping[original]
-            core = None
+            prefix, core = '', ''.join(original.split())
             if entity_type == 'company':
-                # '주식회사 한빛상사'와 '한빛상사'는 같은 업체로 보고 같은 가명을 쓴다
-                core = _COMPANY_PREFIX_STRIP.sub('', original).strip() or original
-                anon = self._company_core.get(core)
-            else:
-                anon = None
-            if anon is None:
-                count = self._counters[entity_type]
-                self._counters[entity_type] += 1
-                anon = _ANON_FORMAT[entity_type].format(_alpha_label(count))
-                if core is not None:
-                    self._company_core[core] = anon
-            self._mapping[original] = anon
+                # '주식회사 한빛상사' → '주식회사 A', '한빛상사' → 'A'
+                found = _COMPANY_PREFIX_STRIP.match(original)
+                if found and original[found.end():].strip():
+                    prefix, core = found.group(0), ''.join(original[found.end():].split())
+            key = (entity_type, core)
+            label = self._same.get(key)
+            if label is None:
+                if entity_type == 'address':
+                    label = rules.address_alias(original, self._next_label)
+                else:
+                    label = self._next_label()
+                self._same[key] = label
+            self._mapping[original] = prefix + label
             self._type_map[original] = entity_type
-            return anon
+            return prefix + label
 
     @property
     def mapping(self) -> Dict[str, str]:
-        return dict(self._mapping)
+        """원문 → 바꿀 글자. 당사자란에만 나오는 주소·주민등록번호는 빈 글자(삭제)."""
+        result = dict(self._mapping)
+        header, body = set(), set()
+        for top, rest in self._parts:
+            header.update(original for _, _, original, _ in apply_matches(top, result))
+            body.update(original for _, _, original, _ in apply_matches(rest, result))
+        for original in header - body:
+            if self._type_map[original] in ('address', 'rrn'):
+                result[original] = ''
+        return result
+
+    @property
+    def header_delete(self) -> set:
+        """당사자란에서는 알파벳으로 바꾸지 않고 삭제할 원문 (제5조②)."""
+        return {o for o, t in self._type_map.items() if t in ('address', 'rrn')}
 
     @property
     def type_map(self) -> Dict[str, str]:
@@ -98,7 +131,24 @@ class AnonymizationEngine:
     # ------------------------------------------------------------------
     # Detection
     # ------------------------------------------------------------------
+    def analyze(self, text: str):
+        """문서 한 건의 본문에서 가릴 대상을 찾는다."""
+        self._extract_entities(text)
+
     def _extract_entities(self, text: str):
+        self._officials = rules.officials(text)
+        self._parts.append(rules.split_header(text))
+
+        if self.do_name:
+            for m in rules.MASKED_NAME.finditer(text):
+                if m.group(0)[0] in KOREAN_SURNAMES:
+                    self._get_or_create(m.group(0), 'name')
+
+        if self.do_account:
+            for pattern, group in ((rules.CARD_PATTERN, 0), (rules.CORP_NO_PATTERN, 1)):
+                for m in pattern.finditer(text):
+                    self._get_or_create(m.group(group), 'account')
+
         # 사용자 사전(항상 치환): 본문에 실제로 있을 때만 등록
         for word, etype in self._include:
             if word and word in text:
@@ -110,6 +160,9 @@ class AnonymizationEngine:
         if self.do_name:
             self._extract_names(text)
 
+        if self.do_ner and (self.do_name or self.do_company):
+            self._extract_with_model(text)
+
         if self.do_rrn:
             for m in RRN_PATTERN.finditer(text):
                 if valid_rrn(m.group(0)):
@@ -117,6 +170,13 @@ class AnonymizationEngine:
 
         if self.do_address:
             self._extract_addresses(text)
+            for pat in (UNIT_PATTERN, COMPLEX_PATTERN):
+                for m in pat.finditer(text):
+                    self._get_or_create(m.group(0), 'address')
+
+        # 출력자 ID는 항목 선택과 상관없이 항상 가린다
+        for m in STAMP_PATTERN.finditer(text):
+            self._get_or_create(m.group(0), 'stamp')
 
         if self.do_phone:
             for m in PHONE_PATTERN.finditer(text):
@@ -144,10 +204,25 @@ class AnonymizationEngine:
                 self._get_or_create(m.group(1), 'car')
 
     def _extract_names(self, text: str):
-        # 1) 명시적 라벨: "성명: 김철수", "원고 김철수"
+        # 1) 명시적 라벨: "성명: 김철수", "원고 김철수", "피 고 인  홍 길 동"
         for m in NAME_PATTERN.finditer(text):
-            name = _normalize_name(next((g for g in m.groups() if g), '').strip())
-            if name and _is_plausible_name(name):
+            label, spaced = m.group('label'), m.group('spaced')
+            start = m.start()
+            spaced_label = any(c.isspace() for c in label)
+            line_start = not text[text.rfind('\n', 0, start) + 1:start].strip()
+            # '지원 고객'처럼 두 낱말에 걸친 것은 띄어 쓴 라벨이 아니다
+            if spaced_label and start and '가' <= text[start - 1] <= '힣':
+                continue
+            # 성명·담당자 같은 일반 라벨은 콜론이 있거나 띄어 쓴 서식일 때만
+            if ''.join(label.split()) not in SPACE_LABELS and not (m.group('colon') or spaced_label):
+                continue
+            if spaced:
+                # 띄어 쓴 이름은 서식 머리말에서만 인정 (본문의 '이 법' 오탐 방지)
+                if spaced_label or line_start:
+                    self._add_spaced_name(spaced)
+                continue
+            name = _normalize_name(m.group('plain'))
+            if _is_plausible_name(name):
                 self._get_or_create(name, 'name')
 
         # 2) 호칭: "김철수 님/씨/과장"
@@ -169,11 +244,54 @@ class AnonymizationEngine:
                 if n >= 2 and _is_plausible_name(name, strict=True):
                     self._get_or_create(name, 'name')
 
+    def _extract_with_model(self, text: str):
+        # 긴 것부터 등록해야 '홍길' 같은 조각을 가려낼 수 있다
+        for kind, raw in sorted(ner.find_entities(text), key=lambda x: -len(''.join(x[1].split()))):
+            if kind == 'PS' and self.do_name:
+                name = _normalize_name(''.join(raw.split()))
+                if not _HANGUL_NAME.match(name) or name in COLLISION_WORDS:
+                    continue
+                if self._is_fragment(name, text):
+                    continue
+                if name == ''.join(raw.split()):
+                    self._add_spaced_name(raw)          # 줄바꿈으로 나뉜 표기도 함께 등록
+                elif _is_plausible_name(name):
+                    self._get_or_create(name, 'name')
+            elif kind == 'OG' and self.do_company and _looks_like_company(raw):
+                name = _clean_company_name(raw)
+                if len(name) >= 2:
+                    self._get_or_create(name, 'company')
+
+    def _is_fragment(self, name: str, text: str) -> bool:
+        """이미 아는 더 긴 이름의 일부로만 나타나는가."""
+        longer = {''.join(o.split()) for o, t in self._type_map.items() if t == 'name'}
+        longer = [o for o in longer if name in o and len(o) > len(name)]
+        if not longer:
+            return False
+        rest = ''.join(text.split())
+        for other in longer:
+            rest = rest.replace(other, '\0')
+        return name not in rest
+
+    def _add_spaced_name(self, spaced: str):
+        """'홍 길 동'과 본문의 '홍길동'에 같은 가명을 쓴다."""
+        name = ''.join(spaced.split())
+        if not _is_plausible_name(name):
+            return
+        anon = self._get_or_create(name, 'name')
+        if anon and spaced not in self._exclude:
+            with self._lock:
+                self._mapping[spaced] = anon
+                self._type_map[spaced] = 'name'
+
     def _extract_companies(self, text: str):
         def register(raw: str):
             name = _clean_company_name(raw)
             if name and len(name) >= 2:
                 self._get_or_create(name, 'company')
+
+        # 판결문·한글 문서는 둥근 따옴표를 쓴다. 곧은 따옴표로 맞춘 뒤 찾는다
+        text = text.translate(_QUOTES)
 
         # (주)ㅇㅇ / 주식회사 ㅇㅇ
         for m in COMPANY_PREFIX_PATTERN.finditer(text):
@@ -226,7 +344,8 @@ class AnonymizationEngine:
             if not any(addr in longer for longer in kept):
                 kept.append(addr)
         for addr in kept:
-            self._get_or_create(addr, 'address')
+            if rules.has_detail(addr):          # 시·군·구까지만 적힌 것은 둔다
+                self._get_or_create(addr, 'address')
 
     # ------------------------------------------------------------------
     # Processing
@@ -235,21 +354,31 @@ class AnonymizationEngine:
         for i, fp in enumerate(file_paths):
             try:
                 text = read_file(fp)
-                self._extract_entities(text)
             except Exception:
-                pass
+                text = None        # 읽기 실패는 process_file이 파일별 오류로 알린다
+            if text is not None:
+                try:
+                    self._extract_entities(text)
+                except Exception as e:
+                    # 탐지가 실패한 파일을 '탐지 없음'으로 내보내면 안 된다
+                    self._scan_errors[fp] = str(e)
             if progress_cb:
                 progress_cb(i + 1, len(file_paths), Path(fp).name, 'scan')
         return self.mapping
 
     def process_file(self, src_path: str, out_path: str) -> Tuple[int, List[dict]]:
+        if src_path in self._scan_errors:
+            raise RuntimeError(f"탐지 오류: {self._scan_errors[src_path]}")
         try:
             text = read_file(src_path)
         except Exception as e:
             raise RuntimeError(f"읽기 오류: {e}")
+        if not text.strip():
+            raise RuntimeError("글자를 추출할 수 없습니다 (스캔 이미지일 수 있음)")
 
         replacements = []
-        for original, anonymized in self._mapping.items():
+        mapping = self.mapping
+        for original, anonymized in mapping.items():
             count = count_occurrences(text, original)
             if count > 0:
                 replacements.append({
@@ -262,7 +391,7 @@ class AnonymizationEngine:
         total = sum(r['count'] for r in replacements)
 
         try:
-            write_file(src_path, out_path, self._mapping)
+            write_file(src_path, out_path, mapping, self.header_delete)
         except Exception as e:
             raise RuntimeError(f"쓰기 오류: {e}")
 
@@ -275,6 +404,9 @@ class AnonymizationEngine:
             file_done_cb: Callable = None) -> dict:
         in_p  = Path(input_folder)
         out_p = Path(output_folder)
+        problem = folder_problem(input_folder, output_folder)
+        if problem:
+            raise ValueError(problem)
         out_p.mkdir(parents=True, exist_ok=True)
 
         files = []
@@ -329,6 +461,8 @@ class AnonymizationEngine:
 # ------------------------------------------------------------------
 # Helpers
 # ------------------------------------------------------------------
+_QUOTES = str.maketrans('\u2018\u2019\u201c\u201d', '\'\'""')
+_HANGUL_NAME = re.compile(r'^[가-힣]{2,4}$')
 import re as _re
 _COMPANY_PREFIX_STRIP = _re.compile(
     r'^(?:\(주\)|\(유\)|\(합\)|\(사\)|㈜|㈔|㈲|주식회사|유한회사|합명회사|합자회사|사단법인|재단법인|사회적협동조합|협동조합|농업회사법인|의료법인)\s*')

@@ -26,13 +26,28 @@ for sub in ['cmap']:
     if p.exists():
         datas.append((str(p), f'pdfminer/{sub}'))
 
+from PyInstaller.utils.hooks import collect_all
+pdfium = [collect_all(name) for name in ('pypdfium2', 'pypdfium2_raw', 'onnxruntime', 'tokenizers', 'cryptography')]
+if not os.path.exists('models/ner/model.onnx'):
+    raise SystemExit('models/ner/model.onnx 가 없습니다. 이름 인식 모델을 넣고 빌드하세요.')
+datas += [('models/ner', 'models/ner')]
+datas += [d for c in pdfium for d in c[0]]
+
 a = Analysis(
     ['main.py'],
     pathex=['C:\\coding\\renamekor'],
-    binaries=[],
+    binaries=[b for c in pdfium for b in c[1]],
     datas=datas,
     hiddenimports=[
         'customtkinter',
+        'pypdfium2',
+        'pypdfium2_raw',
+        'redact',
+        '_cffi_backend',
+        'ner',
+        'numpy',
+        'onnxruntime',
+        'tokenizers',
         'pdfplumber',
         'pdfminer',
         'pdfminer.high_level',
@@ -80,7 +95,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=['matplotlib', 'numpy', 'scipy', 'pandas', 'jupyter', 'IPython'],
+    excludes=['matplotlib', 'scipy', 'pandas', 'jupyter', 'IPython'],
     win_no_prefer_redirects=False,
     win_private_assemblies=False,
     cipher=block_cipher,

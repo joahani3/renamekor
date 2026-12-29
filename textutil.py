@@ -30,6 +30,16 @@ def _combined(items: tuple):
     return re.compile('|'.join(pats)), [a for _, a in ordered]
 
 
+def apply_matches(text: str, mapping: dict):
+    """치환될 자리: (시작, 끝, 원문, 가명)."""
+    if not mapping:
+        return
+    rx, anons = _combined(tuple(mapping.items()))
+    originals = sorted(mapping, key=len, reverse=True)
+    for m in rx.finditer(text):
+        yield m.start(), m.end(), originals[m.lastindex - 1], anons[m.lastindex - 1]
+
+
 def apply_replacements(text: str, mapping: dict) -> str:
     if not mapping:
         return text

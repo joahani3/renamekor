@@ -1,5 +1,6 @@
 """Main application window."""
 import threading
+import filecmp
 import json
 import os
 from pathlib import Path
@@ -9,30 +10,34 @@ from tkinter import filedialog, messagebox
 import tkinter as tk
 
 import database as db
+import ner
+import theme
 import userdict
-from writers import write_file
-from engine import AnonymizationEngine
+from theme import FONT_NORMAL, FONT_BOLD, FONT_TITLE, FONT_SMALL
+from writers import write_file, text_output_path
+from engine import AnonymizationEngine, folder_problem
 from readers import SUPPORTED_EXTENSIONS
 
 
-ctk.set_appearance_mode("dark")
-ctk.set_default_color_theme("blue")
-
-FONT_NORMAL = ("Malgun Gothic", 12)
-FONT_BOLD = ("Malgun Gothic", 12, "bold")
-FONT_TITLE = ("Malgun Gothic", 14, "bold")
-FONT_SMALL = ("Malgun Gothic", 10)
-FONT_MONO = ("Consolas", 11)
+theme.apply()
 
 TYPE_LABELS = {
     'name': '이름', 'rrn': '주민번호', 'address': '주소', 'company': '법인/업체',
-    'phone': '전화번호', 'email': '이메일', 'account': '계좌번호', 'bizno': '사업자번호', 'car': '차량번호',
+    'phone': '전화번호', 'email': '이메일', 'account': '계좌번호', 'bizno': '사업자번호', 'car': '차량번호', 'stamp': '출력자 ID',
 }
-TYPE_COLORS = {
-    'name': '#2ecc71', 'rrn': '#e74c3c', 'address': '#3498db', 'company': '#f39c12',
-    'phone': '#1abc9c', 'email': '#9b59b6', 'account': '#e67e22', 'bizno': '#f1c40f', 'car': '#7f8c8d',
-    '?': '#95a5a6',
-}
+OPTION_LABELS = {**TYPE_LABELS, 'rrn': '주민등록번호', 'company': '법인/업체명', 'bare_name': '라벨 없는 이름 추정', 'ner': 'AI 이름 인식'}
+
+
+def output_state(run, rel_path):
+    """(텍스트로만 저장됐는지, 출력 폴더에 원본과 똑같은 복사본이 남아 있는지)"""
+    src = Path(run['input_folder']) / rel_path
+    out = Path(run['output_folder']) / rel_path
+    text_only = text_output_path(out).exists() and (out.suffix.lower() == '.hwp' or not out.exists())
+    try:
+        leftover = src.resolve() != out.resolve() and filecmp.cmp(src, out, shallow=False)
+    except OSError:
+        leftover = False
+    return text_only, leftover
 
 
 class RenamekorApp(ctk.CTk):
@@ -67,6 +72,7 @@ class RenamekorApp(ctk.CTk):
         self._build_tab_results(self.tabview.tab("결과"))
         self._build_tab_history(self.tabview.tab("이력"))
         self._build_tab_userdict(self.tabview.tab("사용자 사전"))
+        self._refresh_result_runs()
 
     # ==================== 처리 탭 ====================
     def _build_tab_process(self, parent):
@@ -79,7 +85,7 @@ class RenamekorApp(ctk.CTk):
         ctk.CTkEntry(folder_frame, textvariable=self._in_folder_var, font=FONT_NORMAL,
                      width=500).pack(side="left", padx=4, fill="x", expand=True)
         ctk.CTkButton(folder_frame, text="찾아보기", width=80, font=FONT_NORMAL,
-                      command=self._browse_input).pack(side="left", padx=4)
+                      command=self._browse_input, **theme.SECONDARY).pack(side="left", padx=4)
 
         out_frame = ctk.CTkFrame(parent, fg_color="transparent")
         out_frame.pack(fill="x", padx=10, pady=4)
@@ -89,82 +95,76 @@ class RenamekorApp(ctk.CTk):
         ctk.CTkEntry(out_frame, textvariable=self._out_folder_var, font=FONT_NORMAL,
                      width=500).pack(side="left", padx=4, fill="x", expand=True)
         ctk.CTkButton(out_frame, text="찾아보기", width=80, font=FONT_NORMAL,
-                      command=self._browse_output).pack(side="left", padx=4)
+                      command=self._browse_output, **theme.SECONDARY).pack(side="left", padx=4)
 
-        # --- Options row ---
-        opt_frame = ctk.CTkFrame(parent, fg_color="transparent")
-        opt_frame.pack(fill="x", padx=10, pady=6)
-
-        ctk.CTkLabel(opt_frame, text="익명화 대상:", font=FONT_BOLD).pack(side="left", padx=(0, 8))
+        # --- Options ---
+        opt = ctk.CTkFrame(parent, fg_color="transparent")
+        opt.pack(fill="x", padx=10, pady=6)
+        ctk.CTkLabel(opt, text="가릴 항목:", font=FONT_BOLD, width=80).grid(row=0, column=0, sticky="n")
         self._opt_name = ctk.BooleanVar(value=True)
         self._opt_rrn = ctk.BooleanVar(value=True)
         self._opt_address = ctk.BooleanVar(value=True)
         self._opt_company = ctk.BooleanVar(value=True)
-
-        ctk.CTkCheckBox(opt_frame, text="이름", variable=self._opt_name, font=FONT_NORMAL).pack(side="left", padx=8)
-        ctk.CTkCheckBox(opt_frame, text="주민등록번호", variable=self._opt_rrn, font=FONT_NORMAL).pack(side="left", padx=8)
-        ctk.CTkCheckBox(opt_frame, text="주소", variable=self._opt_address, font=FONT_NORMAL).pack(side="left", padx=8)
-        ctk.CTkCheckBox(opt_frame, text="법인/업체명", variable=self._opt_company, font=FONT_NORMAL).pack(side="left", padx=8)
-
-        opt2 = ctk.CTkFrame(parent, fg_color="transparent")
-        opt2.pack(fill="x", padx=10, pady=(0, 6))
-        ctk.CTkLabel(opt2, text="추가 항목:", font=FONT_BOLD).pack(side="left", padx=(0, 8))
-        self._opt_extra = {}
-        for key, label in [('phone', '전화번호'), ('email', '이메일'), ('account', '계좌번호'),
-                           ('bizno', '사업자번호'), ('car', '차량번호')]:
-            var = ctk.BooleanVar(value=True)
-            self._opt_extra[key] = var
-            ctk.CTkCheckBox(opt2, text=label, variable=var, font=FONT_NORMAL).pack(side="left", padx=8)
+        self._opt_extra = {k: ctk.BooleanVar(value=True)
+                           for k in ('phone', 'email', 'account', 'bizno', 'car')}
+        boxes = {'name': self._opt_name, 'rrn': self._opt_rrn, 'address': self._opt_address,
+                 'company': self._opt_company, **self._opt_extra}
+        for i, (key, var) in enumerate(boxes.items()):
+            ctk.CTkCheckBox(opt, text=OPTION_LABELS[key], variable=var, font=FONT_NORMAL, width=130,
+                            checkbox_width=18, checkbox_height=18
+                            ).grid(row=i // 5, column=i % 5 + 1, sticky="w", padx=4, pady=3)
         self._opt_bare_name = ctk.BooleanVar(value=False)
-        ctk.CTkCheckBox(opt2, text="라벨 없는 이름 추정(오탐 가능)", variable=self._opt_bare_name,
-                        font=FONT_NORMAL).pack(side="left", padx=(20, 8))
+        ctk.CTkCheckBox(opt, text="라벨 없는 이름도 추정 (잘못 가릴 수 있음)", variable=self._opt_bare_name,
+                        font=FONT_NORMAL, checkbox_width=18, checkbox_height=18
+                        ).grid(row=2, column=1, columnspan=3, sticky="w", padx=4, pady=3)
+        self._opt_ner = ctk.BooleanVar(value=ner.available())
+        ctk.CTkCheckBox(opt, text="AI로 이름 더 찾기 (내 PC에서 실행)" if ner.available() else "AI 이름 인식 (모델 없음)",
+                        variable=self._opt_ner, state="normal" if ner.available() else "disabled",
+                        font=FONT_NORMAL, checkbox_width=18, checkbox_height=18
+                        ).grid(row=2, column=4, columnspan=2, sticky="w", padx=4, pady=3)
+
+        # 아래쪽 영역을 먼저 배치해 창이 작아져도 시작 버튼이 밀려나지 않게 한다
+        # --- Start/Stop button ---
+        btn_frame = ctk.CTkFrame(parent, fg_color="transparent")
+        btn_frame.pack(side="bottom", fill="x", padx=10, pady=(0, 8))
+
+        self._start_btn = ctk.CTkButton(btn_frame, text="익명화 시작", font=FONT_TITLE, width=160,
+                                        height=38, command=self._start_processing)
+        self._start_btn.pack(side="right", padx=(8, 0))
+        self._stop_btn = ctk.CTkButton(btn_frame, text="중지", font=FONT_BOLD, width=90, height=38,
+                                       command=self._stop_processing, state="disabled", **theme.DANGER)
+        self._stop_btn.pack(side="right")
+        self._status_label = ctk.CTkLabel(btn_frame, text="대기 중", font=FONT_SMALL,
+                                          text_color=theme.MUTED, anchor="w")
+        self._status_label.pack(side="left", fill="x", expand=True)
+
+        # --- Log ---
+        self._log = ctk.CTkTextbox(parent, height=80, font=FONT_SMALL, state="disabled", border_width=1)
+        self._log.pack(side="bottom", fill="x", padx=10, pady=(2, 6))
+
+        # --- Progress ---
+        self._progress_bar = ctk.CTkProgressBar(parent, height=8)
+        self._progress_bar.pack(side="bottom", fill="x", padx=10, pady=4)
+        self._progress_bar.set(0)
 
         # --- File list ---
         list_label_frame = ctk.CTkFrame(parent, fg_color="transparent")
-        list_label_frame.pack(fill="x", padx=10, pady=(6, 2))
+        list_label_frame.pack(fill="x", padx=10, pady=(2, 2))
         ctk.CTkLabel(list_label_frame, text="처리 대상 파일:", font=FONT_BOLD).pack(side="left")
         ctk.CTkButton(list_label_frame, text="새로고침", width=80, font=FONT_SMALL,
-                      command=self._refresh_file_list).pack(side="right")
+                      command=self._refresh_file_list, **theme.SECONDARY).pack(side="right")
 
-        list_frame = ctk.CTkFrame(parent)
-        list_frame.pack(fill="both", expand=True, padx=10, pady=(0, 4))
+        list_frame = ctk.CTkFrame(parent, fg_color="transparent")
+        list_frame.pack(fill="both", expand=True, padx=10, pady=(0, 2))
 
-        self._file_listbox = tk.Listbox(list_frame, bg="#2b2b2b", fg="#eeeeee",
-                                         selectbackground="#1f6aa5", font=FONT_MONO,
-                                         borderwidth=0, highlightthickness=0)
-        sb = ctk.CTkScrollbar(list_frame, command=self._file_listbox.yview)
+        self._file_listbox = tk.Listbox(list_frame, font=FONT_NORMAL, height=1, **theme.LISTBOX)
+        sb = ctk.CTkScrollbar(list_frame, command=self._file_listbox.yview, height=1)
         self._file_listbox.configure(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y")
         self._file_listbox.pack(side="left", fill="both", expand=True)
-
-        # --- Progress ---
-        prog_frame = ctk.CTkFrame(parent, fg_color="transparent")
-        prog_frame.pack(fill="x", padx=10, pady=(4, 2))
-
-        self._progress_bar = ctk.CTkProgressBar(prog_frame, height=14)
-        self._progress_bar.pack(fill="x", padx=0, pady=(0, 4))
-        self._progress_bar.set(0)
-
-        self._status_label = ctk.CTkLabel(prog_frame, text="대기 중", font=FONT_SMALL,
-                                           text_color="#aaaaaa", anchor="w")
-        self._status_label.pack(fill="x")
-
-        # --- Log ---
-        self._log = ctk.CTkTextbox(parent, height=120, font=FONT_MONO, state="disabled")
-        self._log.pack(fill="x", padx=10, pady=(2, 4))
-
-        # --- Start/Stop button ---
-        btn_frame = ctk.CTkFrame(parent, fg_color="transparent")
-        btn_frame.pack(fill="x", padx=10, pady=(0, 8))
-
-        self._start_btn = ctk.CTkButton(btn_frame, text="▶ 익명화 시작", font=FONT_TITLE,
-                                         height=40, command=self._start_processing)
-        self._start_btn.pack(side="right", padx=4)
-
-        self._stop_btn = ctk.CTkButton(btn_frame, text="■ 중지", font=FONT_BOLD,
-                                        height=40, fg_color="#c0392b", hover_color="#922b21",
-                                        command=self._stop_processing, state="disabled")
-        self._stop_btn.pack(side="right", padx=4)
+        self._file_hint = tk.Label(self._file_listbox, bg=theme.SHEET, fg=theme.MUTED, font=FONT_NORMAL,
+                                   text="입력 폴더를 선택하면 PDF·HWP·HWPX 파일이 여기에 표시됩니다.")
+        self._file_hint.place(relx=0.5, rely=0.5, anchor="center")
 
     # ==================== 결과 탭 ====================
     def _build_tab_results(self, parent):
@@ -180,30 +180,33 @@ class RenamekorApp(ctk.CTk):
         self._result_run_menu.pack(side="left", padx=8)
 
         ctk.CTkButton(top, text="새로고침", width=80, font=FONT_SMALL,
-                      command=self._refresh_result_runs).pack(side="left")
+                      command=self._refresh_result_runs, **theme.SECONDARY).pack(side="left")
         ctk.CTkButton(top, text="로그 파일 저장", width=110, font=FONT_SMALL,
-                      command=self._save_log_dialog).pack(side="right", padx=(4, 0))
-        ctk.CTkButton(top, text="로그 클립보드 복사", width=130, font=FONT_SMALL,
-                      command=self._copy_log).pack(side="right", padx=4)
-
-        ctk.CTkButton(top, text="모두 접기", width=80, font=FONT_SMALL,
-                      command=lambda: self._set_all_groups(False)).pack(side="right", padx=(4, 0))
-        ctk.CTkButton(top, text="모두 펼치기", width=80, font=FONT_SMALL,
-                      command=lambda: self._set_all_groups(True)).pack(side="right", padx=4)
+                      command=self._save_log_dialog, **theme.SECONDARY).pack(side="right", padx=(4, 0))
+        ctk.CTkButton(top, text="로그 복사", width=80, font=FONT_SMALL,
+                      command=self._copy_log, **theme.SECONDARY).pack(side="right", padx=4)
 
         apply_row = ctk.CTkFrame(parent, fg_color="transparent")
         apply_row.pack(fill="x", padx=10, pady=(2, 0))
-        ctk.CTkButton(apply_row, text="✔ 변경 적용 (출력 파일 재생성)", width=210, font=FONT_BOLD,
-                      fg_color="#27ae60", hover_color="#1e8449",
+        ctk.CTkButton(apply_row, text="변경 적용 (출력 파일 다시 만들기)", width=230, font=FONT_BOLD,
                       command=self._apply_reverts).pack(side="left")
-        ctk.CTkLabel(apply_row, text="체크 해제 = 해당 파일에서 그 단어 치환을 취소(원복). 다시 체크하면 재적용됩니다.",
-                     font=FONT_SMALL, text_color="#aaaaaa").pack(side="left", padx=10)
+        ctk.CTkButton(apply_row, text="모두 접기", width=80, font=FONT_SMALL, **theme.SECONDARY,
+                      command=lambda: self._set_all_groups(False)).pack(side="right", padx=(4, 0))
+        ctk.CTkButton(apply_row, text="모두 펼치기", width=90, font=FONT_SMALL, **theme.SECONDARY,
+                      command=lambda: self._set_all_groups(True)).pack(side="right", padx=4)
 
-        self._result_summary = ctk.CTkLabel(parent, text="", font=FONT_SMALL, text_color="#aaaaaa", anchor="w")
+        ctk.CTkLabel(parent, text="체크를 해제하면 그 파일에서 해당 단어를 가리지 않습니다. 파일명을 누르면 접거나 펼칩니다.",
+                     font=FONT_SMALL, text_color=theme.MUTED, anchor="w").pack(fill="x", padx=12)
+        self._result_summary = ctk.CTkLabel(parent, text="아직 실행한 결과가 없습니다. 처리 탭에서 익명화를 시작하세요.",
+                                            font=FONT_SMALL, text_color=theme.MUTED, anchor="w")
         self._result_summary.pack(fill="x", padx=12)
 
+        # 확인이 필요한 일이 있을 때만 나타나는 경고
+        self._result_alert = ctk.CTkLabel(parent, text="", font=FONT_BOLD, anchor="w", justify="left",
+                                          corner_radius=4)
+
         # 파일명 단위로 그루핑된 결과 (스크롤)
-        self._results_frame = ctk.CTkScrollableFrame(parent, label_text="파일별 익명화 결과 (파일명을 클릭하면 접기/펼치기)")
+        self._results_frame = ctk.CTkScrollableFrame(parent, border_width=1, border_color=theme.LINE)
         self._results_frame.pack(fill="both", expand=True, padx=10, pady=(4, 8))
         self._groups = []   # [(body_frame, arrow_label, header_text)]
 
@@ -229,7 +232,7 @@ class RenamekorApp(ctk.CTk):
 
         ctk.CTkLabel(top, text="실행 이력", font=FONT_TITLE).pack(side="left")
         ctk.CTkButton(top, text="새로고침", width=80, font=FONT_SMALL,
-                      command=self._refresh_history).pack(side="right")
+                      command=self._refresh_history, **theme.SECONDARY).pack(side="right")
 
         # Split: left = run list, right = run detail
         split = ctk.CTkFrame(parent, fg_color="transparent")
@@ -241,9 +244,7 @@ class RenamekorApp(ctk.CTk):
         left.pack_propagate(False)
 
         ctk.CTkLabel(left, text="실행 목록", font=FONT_BOLD).pack(pady=(6, 2))
-        self._hist_listbox = tk.Listbox(left, bg="#2b2b2b", fg="#eeeeee",
-                                         selectbackground="#1f6aa5", font=FONT_SMALL,
-                                         borderwidth=0, highlightthickness=0)
+        self._hist_listbox = tk.Listbox(left, font=FONT_SMALL, **theme.LISTBOX)
         self._hist_listbox.pack(fill="both", expand=True, padx=4, pady=4)
         self._hist_listbox.bind("<<ListboxSelect>>", self._on_hist_select)
 
@@ -252,7 +253,7 @@ class RenamekorApp(ctk.CTk):
         right.pack(side="left", fill="both", expand=True)
 
         ctk.CTkLabel(right, text="실행 상세", font=FONT_BOLD).pack(pady=(6, 2))
-        self._hist_detail = ctk.CTkTextbox(right, font=FONT_MONO, state="disabled")
+        self._hist_detail = ctk.CTkTextbox(right, font=FONT_NORMAL, state="disabled", border_width=1)
         self._hist_detail.pack(fill="both", expand=True, padx=4, pady=4)
 
         self._hist_run_ids = []
@@ -265,7 +266,7 @@ class RenamekorApp(ctk.CTk):
     def _build_tab_userdict(self, parent):
         self._ud = userdict.load()
         ctk.CTkLabel(parent, text="사전은 저장 즉시 반영되며 다음 실행부터 적용됩니다.",
-                     font=FONT_SMALL, text_color="#aaaaaa").pack(anchor="w", padx=12, pady=(10, 0))
+                     font=FONT_SMALL, text_color=theme.MUTED).pack(anchor="w", padx=12, pady=(10, 0))
         cols = ctk.CTkFrame(parent, fg_color="transparent")
         cols.pack(fill="both", expand=True, padx=8, pady=8)
 
@@ -282,11 +283,11 @@ class RenamekorApp(ctk.CTk):
                           width=110, font=FONT_NORMAL).pack(side="left", padx=4)
         ctk.CTkButton(row, text="추가", width=60, font=FONT_NORMAL,
                       command=self._ud_add_include).pack(side="left")
-        self._ud_inc_list = tk.Listbox(left, bg="#2b2b2b", fg="#eeeeee", selectbackground="#1f6aa5",
-                                       font=FONT_MONO, borderwidth=0, highlightthickness=0)
+        self._ud_inc_list = tk.Listbox(left, font=FONT_NORMAL, height=1, **theme.LISTBOX)
         self._ud_inc_list.pack(fill="both", expand=True, padx=10, pady=6)
-        ctk.CTkButton(left, text="선택 삭제", width=90, font=FONT_NORMAL, fg_color="#c0392b",
-                      hover_color="#922b21", command=self._ud_del_include).pack(anchor="e", padx=10, pady=(0, 8))
+        self._ud_inc_hint = tk.Label(self._ud_inc_list, text="항상 가릴 단어가 없습니다.", bg=theme.SHEET,
+                                     fg=theme.MUTED, font=FONT_NORMAL)
+        ctk.CTkButton(left, text="선택 삭제", width=90, font=FONT_NORMAL, command=self._ud_del_include, **theme.DANGER).pack(anchor="e", padx=10, pady=(0, 8))
 
         # --- 제외 ---
         right = ctk.CTkFrame(cols)
@@ -298,11 +299,11 @@ class RenamekorApp(ctk.CTk):
         self._ud_exc_entry.pack(side="left", fill="x", expand=True)
         ctk.CTkButton(row2, text="추가", width=60, font=FONT_NORMAL,
                       command=self._ud_add_exclude).pack(side="left", padx=(4, 0))
-        self._ud_exc_list = tk.Listbox(right, bg="#2b2b2b", fg="#eeeeee", selectbackground="#1f6aa5",
-                                       font=FONT_MONO, borderwidth=0, highlightthickness=0)
+        self._ud_exc_list = tk.Listbox(right, font=FONT_NORMAL, height=1, **theme.LISTBOX)
         self._ud_exc_list.pack(fill="both", expand=True, padx=10, pady=6)
-        ctk.CTkButton(right, text="선택 삭제", width=90, font=FONT_NORMAL, fg_color="#c0392b",
-                      hover_color="#922b21", command=self._ud_del_exclude).pack(anchor="e", padx=10, pady=(0, 8))
+        self._ud_exc_hint = tk.Label(self._ud_exc_list, text="제외할 단어가 없습니다.", bg=theme.SHEET,
+                                     fg=theme.MUTED, font=FONT_NORMAL)
+        ctk.CTkButton(right, text="선택 삭제", width=90, font=FONT_NORMAL, command=self._ud_del_exclude, **theme.DANGER).pack(anchor="e", padx=10, pady=(0, 8))
         self._ud_refresh()
 
     def _ud_refresh(self):
@@ -312,6 +313,11 @@ class RenamekorApp(ctk.CTk):
         self._ud_exc_list.delete(0, "end")
         for w in self._ud['exclude']:
             self._ud_exc_list.insert("end", w)
+        for hint, items in ((self._ud_inc_hint, self._ud['include']), (self._ud_exc_hint, self._ud['exclude'])):
+            if items:
+                hint.place_forget()
+            else:
+                hint.place(relx=0.5, rely=0.5, anchor="center")
 
     def _ud_add_include(self):
         word = self._ud_inc_entry.get().strip()
@@ -361,6 +367,7 @@ class RenamekorApp(ctk.CTk):
     def _refresh_file_list(self):
         folder = self._in_folder_var.get()
         self._file_listbox.delete(0, "end")
+        self._file_hint.place(relx=0.5, rely=0.5, anchor="center")
         if not folder or not Path(folder).exists():
             return
         files = []
@@ -370,6 +377,8 @@ class RenamekorApp(ctk.CTk):
         for f in files:
             rel = f.relative_to(folder)
             self._file_listbox.insert("end", str(rel))
+        if files:
+            self._file_hint.place_forget()
         self._log_msg(f"파일 {len(files)}개 발견 ({', '.join(SUPPORTED_EXTENSIONS)})")
 
     def _start_processing(self):
@@ -383,6 +392,11 @@ class RenamekorApp(ctk.CTk):
             messagebox.showerror("오류", "출력 폴더를 선택해주세요.")
             return
 
+        problem = folder_problem(in_folder, out_folder)
+        if problem:
+            messagebox.showerror("오류", problem)
+            return
+
         options = {
             'name': self._opt_name.get(),
             'rrn': self._opt_rrn.get(),
@@ -391,6 +405,7 @@ class RenamekorApp(ctk.CTk):
             **{k: v.get() for k, v in self._opt_extra.items()},
             'bare_name': self._opt_bare_name.get(),
         }
+        use_ner = self._opt_ner.get()
 
         if not any(options.values()):
             messagebox.showerror("오류", "익명화 대상을 하나 이상 선택해주세요.")
@@ -402,6 +417,7 @@ class RenamekorApp(ctk.CTk):
         self._progress_bar.set(0)
         self._log_clear()
 
+        options['ner'] = use_ner
         run_id = db.create_run(in_folder, out_folder, options)
         self._current_run_id = run_id
 
@@ -417,10 +433,6 @@ class RenamekorApp(ctk.CTk):
         self._log_msg("⚠ 중지 요청 (현재 파일 완료 후 중단)")
 
     def _run_worker(self, in_folder, out_folder, options, run_id):
-        ud = userdict.load()
-        engine = AnonymizationEngine({**options,
-                                      'user_include': ud['include'],
-                                      'user_exclude': ud['exclude']})
         file_results = []
 
         def progress(current, total, name, phase):
@@ -433,9 +445,9 @@ class RenamekorApp(ctk.CTk):
         def file_done(result):
             file_results.append(result)
             icon = "✓" if result['status'] == 'ok' else "✗"
-            msg = f"{icon} {result['filename']} — {result['count']}건 처리"
+            msg = f"{icon} {result['filename']} — {result['count']}건 치환"
             if result['status'] == 'error':
-                msg += f" [{result.get('error', '')}]"
+                msg = f"{icon} {result['filename']} — 익명화 실패: {result.get('error', '')}"
             self.after(0, lambda m=msg: self._log_msg(m))
             self.after(0, lambda r=result: db.save_file_result(
                 run_id, r['filename'], r['path'], r['status'],
@@ -443,6 +455,10 @@ class RenamekorApp(ctk.CTk):
             ))
 
         try:
+            ud = userdict.load()
+            engine = AnonymizationEngine({**options,
+                                          'user_include': ud['include'],
+                                          'user_exclude': ud['exclude']})
             summary = engine.run(in_folder, out_folder,
                                   progress_cb=progress,
                                   file_done_cb=file_done)
@@ -457,7 +473,9 @@ class RenamekorApp(ctk.CTk):
             db.finish_run(run_id, total_files, processed, summary['total_replacements'])
 
             self._last_results = summary
-            msg = f"✅ 완료: {processed}/{total_files}개 파일, 총 {summary['total_replacements']}건 대체"
+            msg = f"완료: {processed}/{total_files}개 파일, 총 {summary['total_replacements']}건 치환"
+            if processed < total_files:
+                msg += f" — {total_files - processed}개 파일은 익명화되지 않았습니다"
             self.after(0, lambda m=msg: self._log_msg(m))
             self.after(0, self._on_run_done)
         except Exception as e:
@@ -569,7 +587,7 @@ class RenamekorApp(ctk.CTk):
         try:
             name = f"renamekor_run{run_id}_{datetime.now():%Y%m%d_%H%M%S}.log"
             p = self._write_log_file(run_id, self.LOG_DIR / name)
-            self._log_msg(f"📝 로그 저장: {p}")
+            self._log_msg(f"로그 저장 (원본 개인정보 포함): {p}")
         except Exception as e:
             self._log_msg(f"⚠ 로그 저장 실패: {e}")
 
@@ -590,6 +608,9 @@ class RenamekorApp(ctk.CTk):
         run_id = getattr(self, '_viewed_run_id', None)
         if not run_id:
             messagebox.showinfo("로그", "복사할 실행 결과가 없습니다.")
+            return
+        if not messagebox.askyesno("로그 복사", "로그에는 가리기 전의 원본 개인정보가 그대로 들어 있습니다.\n"
+                                   "클립보드에 복사할까요?", icon="warning"):
             return
         self.clipboard_clear()
         self.clipboard_append(self._build_log_text(run_id))
@@ -635,7 +656,8 @@ class RenamekorApp(ctk.CTk):
                 out = Path(run['output_folder']) / p
                 file_map = {o: an for o, an in full_map.items() if (p, o) not in desired}
                 try:
-                    write_file(str(src), str(out), file_map)
+                    write_file(str(src), str(out), file_map,
+                               {m['original'] for m in mapping if m['entity_type'] in ('address', 'rrn')})
                     # 이 파일의 취소 상태를 확정
                     new_saved = {k for k in new_saved if k[0] != p} | {k for k in desired if k[0] == p}
                     done += 1
@@ -676,77 +698,113 @@ class RenamekorApp(ctk.CTk):
             w.destroy()
         self._groups = []
 
-        n_ok = sum(1 for f in files if f['status'] == 'ok')
-        n_hit = 0
+        states = {f['file_path']: output_state(run, f['file_path']) for f in files}
+        n_fail = sum(1 for f in files if f['status'] != 'ok')
+        n_text = sum(1 for f in files if f['status'] == 'ok' and states[f['file_path']][0])
+        n_left = sum(1 for f in files if states[f['file_path']][1])
         total = 0
 
-        for f in files:
+        # 실패한 파일을 맨 위에
+        for f in sorted(files, key=lambda f: f['status'] == 'ok'):
             try:
                 reps = json.loads(f['replacements'] or '[]')
             except Exception:
                 reps = []
             reps = sorted(reps, key=lambda r: (r.get('type', '?'), r.get('original', '')))
             count = sum(r.get('count', 0) for r in reps if (f['file_path'], r.get('original')) not in self._saved_cancel)
-            total += count
-            n_hit += 1 if reps else 0
             failed = f['status'] != 'ok'
+            text_only, leftover = states[f['file_path']]
+            total += 0 if failed else count
 
-            card = ctk.CTkFrame(self._results_frame, fg_color="#1e1e2e")
+            card = ctk.CTkFrame(self._results_frame, fg_color=theme.SHEET, border_width=1)
             card.pack(fill="x", pady=3)
 
-            head = ctk.CTkFrame(card, fg_color="#1a3a5c", cursor="hand2")
-            head.pack(fill="x")
-            arrow = ctk.CTkLabel(head, text="▼" if reps else "·", width=20, font=FONT_BOLD)
+            if failed:
+                badge, color, bg = "익명화 실패", theme.FAIL, theme.FAIL_BG
+            elif leftover:
+                badge, color, bg = "원본 복사본이 남아 있음", theme.FAIL, theme.FAIL_BG
+            elif not reps:
+                badge, color, bg = "탐지 없음 · 직접 확인하세요", theme.WARN, theme.WARN_BG
+            else:
+                badge, color, bg = f"{len(reps)}종 · {count}건", theme.MUTED, theme.HEAD
+                if text_only:
+                    badge, color, bg = f"텍스트로만 저장 · {badge}", theme.WARN, theme.WARN_BG
+
+            notes = []
+            if failed:
+                notes.append((f['error_msg'] or '', theme.FAIL))
+            if leftover:
+                notes.append(("출력 폴더의 이 파일은 원본과 똑같습니다(이전 버전이 복사한 것). 전달하지 말고 삭제하세요.",
+                              theme.FAIL))
+            if not failed and text_only:
+                notes.append((f"익명화한 결과: {text_output_path(f['file_path'])}", theme.MUTED))
+            if not failed and f['file_path'].lower().endswith('.pdf') and not text_only and not leftover:
+                notes.append(("그림 PDF로 저장했습니다. 전달하기 전에 열어서 빠진 곳이 없는지 확인하세요.", theme.MUTED))
+            expandable = bool(reps or notes)
+
+            head = ctk.CTkFrame(card, fg_color=bg, cursor="hand2" if expandable else "")
+            head.pack(fill="x", padx=1, pady=1)
+            arrow = ctk.CTkLabel(head, text="▼" if expandable else "", width=20, font=FONT_SMALL)
             arrow.pack(side="left", padx=(6, 2), pady=4)
+            ctk.CTkLabel(head, text=badge, font=FONT_SMALL, text_color=color).pack(side="right", padx=10)
             name = ctk.CTkLabel(head, text=f['filename'], font=FONT_BOLD, anchor="w")
             name.pack(side="left", padx=4, fill="x", expand=True)
-            if failed:
-                badge, color = "오류", "#e74c3c"
-            elif reps:
-                badge, color = f"{len(reps)}종 · {count}건", "#2ecc71"
-            else:
-                badge, color = "탐지 없음", "#95a5a6"
-            ctk.CTkLabel(head, text=badge, font=FONT_SMALL, text_color=color).pack(side="right", padx=10)
 
             body = ctk.CTkFrame(card, fg_color="transparent")
-            if failed:
-                ctk.CTkLabel(body, text=f['error_msg'] or '', font=FONT_SMALL, text_color="#e74c3c",
-                             anchor="w", wraplength=800, justify="left").pack(fill="x", padx=8, pady=4)
+            for text, note_color in notes:
+                ctk.CTkLabel(body, text=text, font=FONT_SMALL, text_color=note_color,
+                             anchor="w", wraplength=760, justify="left").pack(fill="x", padx=8, pady=2)
             for r in reps:
                 etype = r.get('type') or type_of.get(r.get('original'), '?')
-                fg = TYPE_COLORS.get(etype, '#eeeeee')
                 line = ctk.CTkFrame(body, fg_color="transparent")
-                line.pack(fill="x")
+                line.pack(fill="x", pady=1)
                 key = (f['file_path'], r.get('original', ''))
-                var = ctk.BooleanVar(value=key not in self._saved_cancel)
+                applied = key not in self._saved_cancel
+                var = ctk.BooleanVar(value=applied)
                 self._chk[key] = var
                 ctk.CTkCheckBox(line, text="", variable=var, width=24, checkbox_width=18,
                                 checkbox_height=18).pack(side="left", padx=(4, 0))
-                ctk.CTkButton(line, text="전체", width=40, height=20, font=FONT_SMALL, fg_color="#444",
-                              hover_color="#666",
+                ctk.CTkButton(line, text="전체", width=40, height=20, font=FONT_SMALL, **theme.SECONDARY,
                               command=lambda o=key[1], v=var: self._toggle_word_everywhere(o, v)
                               ).pack(side="left", padx=2)
-                ctk.CTkLabel(line, text=TYPE_LABELS.get(etype, etype), width=80, font=FONT_SMALL,
-                             text_color=fg, anchor="w").pack(side="left", padx=4)
-                ctk.CTkLabel(line, text=r.get('original', ''), width=260, font=FONT_MONO,
-                             anchor="w", text_color="#eeeeee").pack(side="left", padx=4)
-                ctk.CTkLabel(line, text="→", width=20, font=FONT_MONO).pack(side="left")
-                ctk.CTkLabel(line, text=r.get('anonymized', ''), width=140, font=FONT_MONO,
-                             anchor="w", text_color=fg).pack(side="left", padx=4)
-                ctk.CTkLabel(line, text=f"{r.get('count', 0)}건", width=60, font=FONT_SMALL,
-                             text_color="#aaaaaa", anchor="e").pack(side="left", padx=4)
-                if key in self._saved_cancel:
-                    ctk.CTkLabel(line, text="원복됨", font=FONT_SMALL, text_color="#e67e22").pack(side="left", padx=4)
+                ctk.CTkLabel(line, text=TYPE_LABELS.get(etype, etype), width=72, font=FONT_SMALL,
+                             text_color=theme.MUTED, anchor="w").pack(side="left", padx=4)
+                ctk.CTkLabel(line, text=r.get('original', ''), width=240, font=FONT_NORMAL,
+                             anchor="w").pack(side="left", padx=4)
+                ctk.CTkLabel(line, text="→", width=20, text_color=theme.MUTED).pack(side="left")
+                # 가림 막대: 실제로 치환된 값만 검게 표시
+                ctk.CTkLabel(line, text=(r.get('anonymized') or "삭제") if applied else "가리지 않음",
+                             font=FONT_BOLD if applied else FONT_SMALL, height=20, corner_radius=2,
+                             fg_color=theme.INK if applied else "transparent",
+                             text_color=theme.SHEET if applied else theme.WARN).pack(side="left", padx=4)
+                ctk.CTkLabel(line, text=f"{r.get('count', 0)}건", width=50, font=FONT_SMALL,
+                             text_color=theme.MUTED, anchor="e").pack(side="right", padx=10)
 
-            if reps or failed:
+            if expandable:
                 body.pack(fill="x", padx=(24, 4), pady=(0, 4))
                 self._groups.append((body, arrow, f['filename']))
                 for wdg in (head, arrow, name):
                     wdg.bind("<Button-1>", lambda _e, b=body, ar=arrow: self._toggle_group(b, ar))
 
         self._result_summary.configure(
-            text=f"실행 #{run_id} — 파일 {len(files)}개 (성공 {n_ok}, 탐지 {n_hit}개 파일), 총 {total}건 치환"
-                 f" · 고유 항목 {len(mapping)}개")
+            text=f"실행 #{run_id} — 파일 {len(files)}개 중 성공 {len(files) - n_fail}개, "
+                 f"총 {total}건 치환 · 고유 항목 {len(mapping)}개")
+
+        alerts = []
+        if n_fail:
+            alerts.append(f"파일 {n_fail}개는 익명화되지 않았습니다.")
+        if n_left:
+            alerts.append(f"출력 폴더에 원본과 똑같은 파일이 {n_left}개 있습니다. 전달하지 마세요.")
+        if n_text:
+            alerts.append(f"파일 {n_text}개는 원본 형식이 아닌 .anonymized.txt로만 저장했습니다.")
+        if alerts:
+            severe = n_fail or n_left
+            self._result_alert.configure(text="\n".join(alerts),
+                                         text_color=theme.FAIL if severe else theme.WARN,
+                                         fg_color=theme.FAIL_BG if severe else theme.WARN_BG)
+            self._result_alert.pack(fill="x", padx=10, pady=(2, 0), ipady=4, before=self._results_frame._parent_frame)
+        else:
+            self._result_alert.pack_forget()
 
     # ------------------------------------------------------------------
     # History tab
@@ -782,7 +840,7 @@ class RenamekorApp(ctk.CTk):
         lines.append(f"총 대체: {run['total_replacements']}건")
         try:
             opts = json.loads(run['options'] or '{}')
-            lines.append(f"옵션: {opts}")
+            lines.append("가린 항목: " + ", ".join(OPTION_LABELS.get(k, k) for k, v in opts.items() if v))
         except Exception:
             pass
         lines.append("")

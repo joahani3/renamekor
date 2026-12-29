@@ -65,7 +65,7 @@ class Detection(unittest.TestCase):
         r = detect("주식회사 한빛상사에서 용역 ㈜바심으로서 계약")
         self.assertEqual(set(r), {'주식회사 한빛상사', '한빛상사', '㈜바심'})
         e = AnonymizationEngine({}); e._extract_entities("주식회사 한빛상사 계약. 한빛상사에서 납품")
-        self.assertEqual(e.mapping['주식회사 한빛상사'], e.mapping['한빛상사'])  # 같은 업체는 같은 가명
+        self.assertEqual(e.mapping['주식회사 한빛상사'], '주식회사 ' + e.mapping['한빛상사'])  # 같은 업체는 같은 알파벳
 
 
 class UserDict(unittest.TestCase):

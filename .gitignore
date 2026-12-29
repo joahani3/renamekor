@@ -12,3 +12,4 @@ make_icon.py
 build_*/
 dist_*/
 *.zip
+models/
