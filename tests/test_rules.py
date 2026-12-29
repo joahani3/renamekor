@@ -25,7 +25,9 @@ class CourtRule(unittest.TestCase):
         self.out = apply_replacements(DOC, self.engine.mapping)
 
     def test_letters_are_unique(self):
-        labels = [v.replace('주식회사 ', '').split()[-1] for v in self.engine.mapping.values() if v]
+        # '주식회사 가온누리'와 '가온누리'는 한 대상이라 한 번만 센다
+        targets = {k.replace('주식회사 ', ''): v.replace('주식회사 ', '') for k, v in self.engine.mapping.items() if v}
+        labels = [v.split()[-1] for v in targets.values()]
         self.assertTrue(all(label.rstrip('호').isupper() for label in labels), self.engine.mapping)
         self.assertEqual(len(set(labels)), len(labels), self.engine.mapping)
 

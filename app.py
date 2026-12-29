@@ -23,7 +23,7 @@ theme.apply()
 
 TYPE_LABELS = {
     'name': '이름', 'rrn': '주민번호', 'address': '주소', 'company': '법인/업체',
-    'phone': '전화번호', 'email': '이메일', 'account': '계좌번호', 'bizno': '사업자번호', 'car': '차량번호', 'stamp': '출력자 ID',
+    'phone': '전화번호', 'email': '이메일', 'account': '계좌번호', 'bizno': '사업자번호', 'car': '차량번호', 'birth': '생년월일', 'idno': '여권·면허번호', 'stamp': '출력자 ID',
 }
 OPTION_LABELS = {**TYPE_LABELS, 'rrn': '주민등록번호', 'company': '법인/업체명', 'bare_name': '라벨 없는 이름 추정', 'ner': 'AI 이름 인식'}
 

@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 
 PATH = Path.home() / ".renamekor" / "userdict.json"
-TYPES = ['name', 'company', 'address', 'phone', 'email', 'account', 'bizno', 'car', 'rrn', 'stamp']
+TYPES = ['name', 'company', 'address', 'phone', 'email', 'account', 'bizno', 'car', 'rrn', 'birth', 'idno', 'stamp']
 
 
 def load() -> dict:

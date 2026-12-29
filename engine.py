@@ -18,6 +18,7 @@ from patterns import (
     PHONE_PATTERN, EMAIL_PATTERN, ACCOUNT_PATTERN, BIZNO_PATTERN, CAR_PATTERN,
     NON_NAME_WORDS, KOREAN_SURNAMES, SURNAMES_2, POSTPOSITIONS,
     COMMON_NOUNS, COLLISION_WORDS, SPACE_LABELS, UNIT_PATTERN, COMPLEX_PATTERN, STAMP_PATTERN,
+    BIRTH_PATTERN, IDNO_PATTERN, BARE_IDNO_PATTERN, ABBREVIATION_PATTERN,
     valid_rrn, valid_bizno,
 )
 import ner
@@ -48,6 +49,8 @@ class AnonymizationEngine:
         self.do_account = options.get('account', True)
         self.do_bizno   = options.get('bizno', True)
         self.do_car     = options.get('car', True)
+        self.do_birth   = options.get('birth', True)
+        self.do_idno    = options.get('idno', True)
         # 라벨 없는 이름 추정(오탐 가능): 같은 파일에서 2회 이상 나온 후보만 채택
         self.do_bare_name = options.get('bare_name', False)
 
@@ -162,6 +165,21 @@ class AnonymizationEngine:
 
         if self.do_ner and (self.do_name or self.do_company):
             self._extract_with_model(text)
+
+        # 줄임말은 원래 이름이 모두 등록된 뒤에 찾는다
+        if self.do_company:
+            self._add_company_abbreviations(text)
+        if self.do_name:
+            self._add_name_short_forms(text)
+
+        if self.do_birth:
+            for m in BIRTH_PATTERN.finditer(text):
+                self._get_or_create((m.group(1) or m.group(2)).strip(), 'birth')
+
+        if self.do_idno:
+            for pat in (IDNO_PATTERN, BARE_IDNO_PATTERN):
+                for m in pat.finditer(text):
+                    self._get_or_create(m.group(1), 'idno')
 
         if self.do_rrn:
             for m in RRN_PATTERN.finditer(text):
@@ -289,6 +307,10 @@ class AnonymizationEngine:
             name = _clean_company_name(raw)
             if name and len(name) >= 2:
                 self._get_or_create(name, 'company')
+                # '주식회사 다온테크'를 뒤에서 '다온테크'로만 쓰는 경우
+                core = _COMPANY_PREFIX_STRIP.sub('', name).strip()
+                if core != name and len(core) >= 3 and _clean_company_name(core) == core:
+                    self._get_or_create(core, 'company')
 
         # 판결문·한글 문서는 둥근 따옴표를 쓴다. 곧은 따옴표로 맞춘 뒤 찾는다
         text = text.translate(_QUOTES)
@@ -321,6 +343,41 @@ class AnonymizationEngine:
             candidate = _clean_company_name(m.group(1))
             if candidate and len(candidate) >= 2 and not _is_plausible_name(candidate):
                 self._get_or_create(candidate, 'company')
+
+    def _share_label(self, word: str, known: str):
+        """word를 known과 같은 대상으로 등록한다."""
+        if word in self._exclude or word in self._officials:
+            return
+        anon = self._mapping[known]
+        found = _COMPANY_PREFIX_STRIP.match(anon)
+        with self._lock:
+            self._mapping[word] = anon[found.end():] if found else anon
+            self._type_map[word] = self._type_map[known]
+
+    def _add_company_abbreviations(self, text: str):
+        """'(이하 '가온누리'라 한다)'처럼 정해 둔 줄임말에 원래 업체와 같은 가명을 쓴다."""
+        for m in ABBREVIATION_PATTERN.finditer(text):
+            short = m.group(1).strip()
+            if '회사' in short or short in COMMON_NOUNS or short in NON_NAME_WORDS:
+                continue
+            # 괄호 바로 앞에 적힌 업체만 (뒤에 붙은 '(대표 …)' 정도는 허용)
+            before = re.sub(r'[(（][^()（）]*[)）]\s*$', '', text[max(0, m.start() - 60):m.start()]).rstrip(' \'"’”」』')
+            companies = [o for o, t in self._type_map.items() if t == 'company' and before.endswith(o)]
+            if companies:
+                self._share_label(short, max(companies, key=len))
+
+    def _add_name_short_forms(self, text: str):
+        """확정된 이름을 '길동 씨', '홍씨'로 부르는 경우."""
+        names = [o for o, t in self._type_map.items()
+                 if t == 'name' and len(o) == 3 and _HANGUL_NAME.match(o) and o[:2] not in SURNAMES_2]
+        surnames = Counter(n[0] for n in names)
+        for full in names:
+            given, family = full[1:], full[0] + '씨'
+            if re.search(rf'(?<![가-힣]){given}[ \t]?씨', text) and given not in COLLISION_WORDS:
+                self._share_label(given, full)
+            # 같은 성이 둘 이상이면 누구인지 알 수 없어 따로 둔다
+            if surnames[full[0]] == 1 and re.search(rf'(?<![가-힣]){family}', text):
+                self._share_label(family, full)
 
     def _extract_addresses(self, text: str):
         found = []
