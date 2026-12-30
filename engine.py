@@ -14,7 +14,7 @@ from patterns import (
     COMPANY_PREFIX_PATTERN, COMPANY_CONTEXT_PATTERN,
     COMPANY_QUOTED_PATTERN, COMPANY_BIZ_VERB_PATTERN,
     COMPANY_MYEONGUI_PATTERN, COMPANY_ESEO_PATTERN,
-    ROLE_NAME_PATTERN, BARE_NAME_PATTERN,
+    ROLE_NAME_PATTERN, BARE_NAME_PATTERN, AGE_NAME_PATTERN, NOT_NAME_BEFORE_AGE,
     PHONE_PATTERN, EMAIL_PATTERN, ACCOUNT_PATTERN, BIZNO_PATTERN, CAR_PATTERN,
     NON_NAME_WORDS, KOREAN_SURNAMES, SURNAMES_2, POSTPOSITIONS,
     COMMON_NOUNS, COLLISION_WORDS, SPACE_LABELS, UNIT_PATTERN, COMPLEX_PATTERN, STAMP_PATTERN,
@@ -269,6 +269,12 @@ class AnonymizationEngine:
                 continue
             name = _normalize_name(m.group('plain'))
             if _is_plausible_name(name):
+                self._get_or_create(name, 'name')
+
+        # 1-1) 이름(나이): "최O영(52세)", "김철수(52)"
+        for m in AGE_NAME_PATTERN.finditer(text):
+            name = m.group('name')
+            if _is_age_name(name, bare_number=bool(m.group('number'))):
                 self._get_or_create(name, 'name')
 
         # 2) 호칭: "김철수 님/씨/과장"
@@ -664,6 +670,15 @@ def _is_plausible_name(text: str, strict: bool = False) -> bool:
 
 
 # 0→A, 25→Z, 26→AA (엑셀 열 이름 방식).
+def _is_age_name(name: str, bare_number: bool) -> bool:
+    """괄호 나이 앞의 말이 사람 이름인지. 숫자만 있으면(세·살 없음) 더 엄격하게 본다."""
+    if name in NOT_NAME_BEFORE_AGE or name in COLLISION_WORDS:
+        return False
+    if not _HANGUL_NAME.match(name):                    # 가린 이름: 성 + 가림 기호
+        return name[0] in KOREAN_SURNAMES and not name[1:].isdigit()
+    return _is_plausible_name(name, strict=bare_number)
+
+
 def _alpha_label(n: int) -> str:
     result = ''
     n += 1

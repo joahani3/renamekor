@@ -30,7 +30,7 @@ _UNIT = re.compile(r'\s*(?:\d{1,4}동\s*)?\d{1,4}호$')
 _BUILDING = re.compile(r'(아파트|빌라|다세대\s*주택|빌딩|오피스텔|타워|센터)')
 
 # '최○훈', '정○○'처럼 일부만 가린 이름도 비실명 대상
-MASKED_NAME = re.compile(r'(?<![가-힣])[가-힣][○◯〇][가-힣○◯〇]')
+MASKED_NAME = re.compile(r'(?<![가-힣])[가-힣][○◯〇OＯ●*][가-힣○◯〇OＯ●*]')
 CARD_PATTERN = re.compile(r'(?<![\d-])\d{4}-\d{4}-\d{4}-\d{4}(?![\d-])')
 CORP_NO_PATTERN = re.compile(r'법인등록번호\s*[:：]?\s*(\d{6}-\d{7})')
 

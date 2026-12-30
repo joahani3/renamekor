@@ -37,5 +37,25 @@ class LabelledNames(unittest.TestCase):
             self.assertEqual(names(t), set(), repr(t))
 
 
+class NameWithAge(unittest.TestCase):
+    def test_name_followed_by_age(self):
+        for text, name in [('피해자 최O영(52세)', '최O영'), ('최○영(52세)은', '최○영'), ('최OO (여, 52세)', '최OO'),
+                           ('최*영（52세）', '최*영'), ('최O(17세)', '최O'), ('그때 최민영(52세)을 만났다', '최민영'),
+                           ('박민수(52)', '박민수'), ('이영희(만 9세)', '이영희'), ('김철수(1970년생)', '김철수'),
+                           ('정다은(52세, 남)', '정다은')]:
+            self.assertEqual(names(text), {name}, text)
+
+    def test_every_occurrence_is_replaced(self):
+        text = '피해자 최O영(52세)은 신고하였다. 최O영의 진술'
+        out = apply_replacements(text, run(text).mapping)
+        self.assertNotIn('최O영', out)
+        self.assertIn('(52세)', out)
+
+    def test_not_names_before_age(self):
+        for text in ['피해자(52세)', '남성(52세)', '아들(12세)', '배우자(52세)', '당시(52세)', '진술서(12)',
+                     '견적서(52)', '별지(12)', '제3항(52)', '피고인(52세)']:
+            self.assertEqual(names(text), set(), text)
+
+
 if __name__ == '__main__':
     unittest.main()
