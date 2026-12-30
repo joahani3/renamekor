@@ -11,6 +11,7 @@ from readers import read_file, read_hwpx
 from rules import split_header
 from textutil import apply_replacements, count_occurrences
 
+# 원본 형식으로 못 만들 때 쓰는 대체 파일의 꼬리말
 TEXT_SUFFIX = '.anonymized.txt'
 
 # HWPX 미리보기 이미지를 대신할 1x1 흰색 PNG (원본 첫 쪽이 그림으로 남는 것을 막는다)
@@ -24,6 +25,7 @@ def text_output_path(out_path) -> Path:
     return p.with_name(p.name + TEXT_SUFFIX)
 
 
+# 익명화한 텍스트 파일 만들기. 당사자란(header)은 header_delete 항목을 지우고 본문은 가명으로 바꾼다.
 def _write_text(src_path: str, out_path: str, mapping: dict, header_delete=frozenset()) -> Path:
     text = read_file(src_path)
     if not text.strip():
@@ -35,6 +37,8 @@ def _write_text(src_path: str, out_path: str, mapping: dict, header_delete=froze
     return target
 
 
+# ZIP 안의 XML 글자를 직접 치환한다. 서식은 유지된다.
+# 미리보기(Preview/)는 원본 내용이 그대로 남아 있어 빈 것으로 바꾼다.
 def _rewrite_hwpx(src_path: str, out_path: str, mapping: dict):
     with zipfile.ZipFile(src_path, 'r') as zin:
         with zipfile.ZipFile(out_path, 'w', compression=zipfile.ZIP_DEFLATED) as zout:
@@ -53,6 +57,8 @@ def _rewrite_hwpx(src_path: str, out_path: str, mapping: dict):
                 zout.writestr(item, data)
 
 
+# [주의] 이 경로는 header_delete 를 받지 않아 당사자란 삭제 규칙이 위치별로 적용되지 않는다
+#        (docs/요구사항_분석서.md '알려진 문제').
 def write_hwpx(src_path: str, out_path: str, mapping: dict) -> Path:
     """HWPX를 고쳐 쓰고 다시 읽어 확인한다. 원문이 남으면 HWPX를 버리고 텍스트로만 저장."""
     _rewrite_hwpx(src_path, out_path, mapping)
@@ -64,6 +70,7 @@ def write_hwpx(src_path: str, out_path: str, mapping: dict) -> Path:
     return Path(out_path)
 
 
+# [진입점] 확장자에 따라 분기. PDF→redact.py, HWPX→XML 치환, HWP→텍스트.
 def write_file(src_path: str, out_path: str, mapping: dict, header_delete=frozenset()) -> Path:
     """익명화한 결과를 쓰고, 실제로 만든 파일의 경로를 돌려준다."""
     if Path(src_path).resolve() == Path(out_path).resolve():

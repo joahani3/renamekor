@@ -1,3 +1,4 @@
+# [검사 대상] 일괄처리 분류·이어하기·확인목록
 import csv, os, sys, tempfile, unittest
 from pathlib import Path
 sys.path.insert(0, os.path.dirname(__file__))

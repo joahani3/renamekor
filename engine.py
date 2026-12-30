@@ -28,6 +28,8 @@ from readers import read_file, SUPPORTED_EXTENSIONS
 from writers import write_file
 from textutil import count_occurrences
 
+# [역할] 출력 폴더가 원본을 덮어쓸 위험이 있는지 검사한다. GUI·CLI·engine.run 이 모두 이 함수를 쓴다.
+# [수정] 금지 조건을 늘리려면 여기 한 곳에 추가한다.
 def folder_problem(input_folder: str, output_folder: str) -> str:
     """출력 폴더로 쓸 수 없으면 이유를, 괜찮으면 빈 문자열을 돌려준다."""
     src, out = Path(input_folder).resolve(), Path(output_folder).resolve()
@@ -38,7 +40,17 @@ def folder_problem(input_folder: str, output_folder: str) -> str:
     return ""
 
 
+# [전체 흐름]
+#   ① _extract_entities(본문)  탐지 → 원문:가명 대응표(_mapping) 작성
+#   ② mapping 속성             당사자란 삭제 규칙을 반영한 최종 대응표
+#   ③ process_file / writers   대응표로 출력 파일 생성
+# GUI는 폴더 전체에 객체 하나(run), 일괄처리기(batch.py)는 문서마다 객체 하나를 만든다.
+# 따라서 GUI는 폴더 안 모든 문서가 같은 가명을 쓰고, 일괄처리는 문서마다 A부터 다시 시작한다.
 class AnonymizationEngine:
+    # options 키: 항목별 켜기/끄기(name, rrn, address …), bare_name, ner,
+    #             user_include([{word,type}]), user_exclude([단어])
+    # [수정] 새 탐지 항목을 추가하면 여기 do_xxx 를 만들고 _extract_entities 에 탐지 블록을 넣는다.
+    #        전체 순서는 docs/수정_가이드.md '새 항목 추가' 참고.
     def __init__(self, options: dict):
         self.do_name    = options.get('name', True)
         self.do_rrn     = options.get('rrn', True)
@@ -76,11 +88,17 @@ class AnonymizationEngine:
     # ------------------------------------------------------------------
     # Mapping helpers
     # ------------------------------------------------------------------
+    # 가명 알파벳을 하나씩 소비한다. A, B, … Z, AA, AB …
     def _next_label(self) -> str:
         label = _alpha_label(self._labels_used)
         self._labels_used += 1
         return label
 
+    # [핵심] 모든 탐지 결과는 이 함수를 거쳐 등록된다. 걸러내는 규칙도 여기에 모여 있다.
+    #   - 사용자 사전의 제외 단어        → 등록 안 함
+    #   - 그 문서의 법관·검사·변호사     → 등록 안 함 (예규 제4조①)
+    #   - 국가기관·지자체·법무법인       → 등록 안 함
+    # 돌려주는 값: 가명 문자열. 걸러졌으면 None.
     def _get_or_create(self, original: str, entity_type: str):
         if original in self._exclude:
             return None
@@ -97,6 +115,8 @@ class AnonymizationEngine:
                 found = _COMPANY_PREFIX_STRIP.match(original)
                 if found and original[found.end():].strip():
                     prefix, core = found.group(0), ''.join(original[found.end():].split())
+            # (유형, 띄어쓰기·법인표시를 뗀 글자)가 같으면 같은 대상으로 보고 같은 가명을 쓴다.
+            # 주소만은 '시·군·구 + 알파벳' 모양이라 rules.address_alias 가 가명을 만든다.
             key = (entity_type, core)
             label = self._same.get(key)
             if label is None:
@@ -109,6 +129,8 @@ class AnonymizationEngine:
             self._type_map[original] = entity_type
             return prefix + label
 
+    # [주의] 당사자란에만 나오고 본문에는 없는 주소·주민번호는 가명 대신 빈 글자(삭제)가 된다.
+    #        당사자란/본문 구분은 rules.split_header ('주문' 또는 '청구취지' 줄 기준).
     @property
     def mapping(self) -> Dict[str, str]:
         """원문 → 바꿀 글자. 당사자란에만 나오는 주소·주민등록번호는 빈 글자(삭제)."""
@@ -138,6 +160,10 @@ class AnonymizationEngine:
         """문서 한 건의 본문에서 가릴 대상을 찾는다."""
         self._extract_entities(text)
 
+    # [탐지 순서 — 순서가 결과에 영향을 준다. 바꿀 때는 테스트를 꼭 돌릴 것]
+    #   가린이름 → 카드/법인번호 → 사용자사전 → 업체 → 이름 → AI → 줄임말 →
+    #   생년월일 → 여권/면허 → 주민번호 → 주소 → 출력자ID → 전화 → 이메일 → 계좌 → 사업자 → 차량
+    # 먼저 등록된 것이 앞 알파벳(A, B …)을 가져간다.
     def _extract_entities(self, text: str):
         self._officials = rules.officials(text)
         self._parts.append(rules.split_header(text))
@@ -221,6 +247,8 @@ class AnonymizationEngine:
             for m in CAR_PATTERN.finditer(text):
                 self._get_or_create(m.group(1), 'car')
 
+    # 이름 탐지 4가지 방법. 오탐이 나면 어느 번호에서 잡혔는지부터 확인한다.
+    # [수정] 라벨·호칭·역할어 목록은 patterns.py / dictdata.py 에 있다.
     def _extract_names(self, text: str):
         # 1) 명시적 라벨: "성명: 김철수", "원고 김철수", "피 고 인  홍 길 동"
         for m in NAME_PATTERN.finditer(text):
@@ -262,6 +290,8 @@ class AnonymizationEngine:
                 if n >= 2 and _is_plausible_name(name, strict=True):
                     self._get_or_create(name, 'name')
 
+    # AI 모델(ner.py) 결과 중 사람(PS)과 업체다운 기관(OG)만 받아들인다.
+    # 모델은 정규식을 대신하지 않고 보태기만 한다.
     def _extract_with_model(self, text: str):
         # 긴 것부터 등록해야 '홍길' 같은 조각을 가려낼 수 있다
         for kind, raw in sorted(ner.find_entities(text), key=lambda x: -len(''.join(x[1].split()))):
@@ -302,6 +332,8 @@ class AnonymizationEngine:
                 self._mapping[spaced] = anon
                 self._type_map[spaced] = 'name'
 
+    # 업체명 탐지. 정규식 6종(patterns.py의 COMPANY_*)을 차례로 적용하고,
+    # _clean_company_name 으로 조사·일반명사를 걸러낸다.
     def _extract_companies(self, text: str):
         def register(raw: str):
             name = _clean_company_name(raw)
@@ -344,6 +376,8 @@ class AnonymizationEngine:
             if candidate and len(candidate) >= 2 and not _is_plausible_name(candidate):
                 self._get_or_create(candidate, 'company')
 
+    # word 를 known 과 같은 대상(같은 알파벳)으로 등록한다.
+    # '주식회사 A'의 줄임말에는 법인 표시를 뗀 'A'만 붙인다.
     def _share_label(self, word: str, known: str):
         """word를 known과 같은 대상으로 등록한다."""
         if word in self._exclude or word in self._officials:
@@ -379,6 +413,8 @@ class AnonymizationEngine:
             if surnames[full[0]] == 1 and re.search(rf'(?<![가-힣]){family}', text):
                 self._share_label(family, full)
 
+    # 주소 후보를 모은 뒤, 긴 주소에 포함된 짧은 것은 버린다.
+    # 시·군·구까지만 적힌 주소는 가리지 않는다(예규 제7조, rules.has_detail).
     def _extract_addresses(self, text: str):
         found = []
         # 도시명 포함 전체 주소 + 행정구역 사전 기반 (시·도 생략 형태 포함)
@@ -407,6 +443,8 @@ class AnonymizationEngine:
     # ------------------------------------------------------------------
     # Processing
     # ------------------------------------------------------------------
+    # 1차 통과: 모든 파일을 먼저 읽어 대응표를 완성한다.
+    # 탐지 중 오류가 난 파일은 _scan_errors 에 적고, process_file 에서 실패 처리한다(유출 방지).
     def scan_files(self, file_paths: List[str], progress_cb: Callable = None):
         for i, fp in enumerate(file_paths):
             try:
@@ -423,6 +461,8 @@ class AnonymizationEngine:
                 progress_cb(i + 1, len(file_paths), Path(fp).name, 'scan')
         return self.mapping
 
+    # 2차 통과: 파일 하나를 출력한다. 돌려주는 값 (치환 건수, [원문·가명·유형·건수]).
+    # 글자가 없는 문서는 성공으로 치지 않고 오류를 낸다.
     def process_file(self, src_path: str, out_path: str) -> Tuple[int, List[dict]]:
         if src_path in self._scan_errors:
             raise RuntimeError(f"탐지 오류: {self._scan_errors[src_path]}")
@@ -454,6 +494,9 @@ class AnonymizationEngine:
 
         return total, replacements
 
+    # GUI가 부르는 진입점. 스캔 → 처리 두 단계.
+    # [주의] 중간에 멈추는 장치가 없다. GUI '중지' 버튼은 이 함수를 멈추지 못한다
+    #        (docs/요구사항_분석서.md '알려진 문제').
     def run(self,
             input_folder: str,
             output_folder: str,
@@ -518,9 +561,11 @@ class AnonymizationEngine:
 # ------------------------------------------------------------------
 # Helpers
 # ------------------------------------------------------------------
+# 아래는 클래스 밖 보조 함수·상수. _QUOTES: 둥근 따옴표(‘’“”)를 곧은 따옴표로 바꾼다.
 _QUOTES = str.maketrans('\u2018\u2019\u201c\u201d', '\'\'""')
 _HANGUL_NAME = re.compile(r'^[가-힣]{2,4}$')
 import re as _re
+# [수정] 법인 표시(주식회사·(주) 등)를 늘릴 때는 patterns.COMPANY_PREFIX_PATTERN 도 함께 고친다.
 _COMPANY_PREFIX_STRIP = _re.compile(
     r'^(?:\(주\)|\(유\)|\(합\)|\(사\)|㈜|㈔|㈲|주식회사|유한회사|합명회사|합자회사|사단법인|재단법인|사회적협동조합|협동조합|농업회사법인|의료법인)\s*')
 _TRAILING_PARTICLES = _re.compile(r'(?:으로부터|으로서|으로써|에서|에게|에의|으로|로부터|로서|로써|의|에|로|을|를|이|가|와|과|도|만|은|는)+$')
@@ -550,6 +595,7 @@ def _clean_company_name(raw: str) -> str:
     return name
 
 
+# [수정] "업체명답다"고 보는 끝말. 따옴표 안 글자나 AI 결과가 업체로 안 잡히면 여기에 추가한다.
 _COMPANY_SUFFIX = re.compile(
     r'(?:상사|건설|산업|전자|물산|상회|기업|공사|개발|테크|시스템|시스템즈|솔루션|네트웍스|유통|무역|식품|종합|그룹|'
     r'컴퍼니|엔지니어링|통상|실업|공업|제약|약품|병원|의원|약국|학원|농원|축산|수산|정보통신|소프트|랩스|스튜디오|'
@@ -561,6 +607,7 @@ def _looks_like_company(raw: str) -> bool:
     return bool(re.match(r'^(?:\(주\)|\(유\)|\(합\)|㈜|㈲)', s) or _COMPANY_SUFFIX.search(s))
 
 
+# 이름 뒤에 붙은 조사 떼기.
 def _normalize_name(name: str) -> str:
     """'김철수는'처럼 조사가 붙어 4글자가 된 경우만 조사를 떼어낸다.
     3글자('이지은', '김다은')의 끝 글자는 이름의 일부일 수 있으므로 건드리지 않는다."""
@@ -569,6 +616,9 @@ def _normalize_name(name: str) -> str:
     return name
 
 
+# [오탐 조정의 핵심] 후보가 사람 이름다운지 판정한다.
+#   이름이 잘못 가려진다 → dictdata.py 의 COMMON_NOUNS / COLLISION_WORDS 에 단어 추가
+#   이름을 놓친다(라벨 없는 경우) → dictdata.py 의 GIVEN_SYLLABLES 에 음절 추가
 def _is_plausible_name(text: str, strict: bool = False) -> bool:
     """strict=True: 명시적 라벨 없이 추정하는 경로 — 이름 음절·충돌 단어 사전까지 검사."""
     if not text or text in NON_NAME_WORDS or text in COMMON_NOUNS:
@@ -598,6 +648,7 @@ def _is_plausible_name(text: str, strict: bool = False) -> bool:
     return True
 
 
+# 0→A, 25→Z, 26→AA (엑셀 열 이름 방식).
 def _alpha_label(n: int) -> str:
     result = ''
     n += 1

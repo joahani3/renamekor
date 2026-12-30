@@ -19,8 +19,13 @@ from engine import AnonymizationEngine, folder_problem
 from readers import SUPPORTED_EXTENSIONS
 
 
+# [화면 구성] 탭 4개: 처리 · 결과 · 이력 · 사용자 사전
+# [찾는 법] 화면 만들기 _build_* / 실행 _start_processing → _run_worker / 결과 _load_result_view /
+#           원복 _apply_reverts / 로그 _build_log_text
+# 색·글꼴은 theme.py
 theme.apply()
 
+# [수정] 유형 코드 → 화면 이름. 새 항목을 추가하면 여기에 넣는다.
 TYPE_LABELS = {
     'name': '이름', 'rrn': '주민번호', 'address': '주소', 'company': '법인/업체',
     'phone': '전화번호', 'email': '이메일', 'account': '계좌번호', 'bizno': '사업자번호', 'car': '차량번호', 'birth': '생년월일', 'idno': '여권·면허번호', 'stamp': '출력자 ID',
@@ -28,6 +33,7 @@ TYPE_LABELS = {
 OPTION_LABELS = {**TYPE_LABELS, 'rrn': '주민등록번호', 'company': '법인/업체명', 'bare_name': '라벨 없는 이름 추정', 'ner': 'AI 이름 인식'}
 
 
+# 결과 카드의 경고 판단용
 def output_state(run, rel_path):
     """(텍스트로만 저장됐는지, 출력 폴더에 원본과 똑같은 복사본이 남아 있는지)"""
     src = Path(run['input_folder']) / rel_path
@@ -40,11 +46,13 @@ def output_state(run, rel_path):
     return text_only, leftover
 
 
+# 주 창
 class RenamekorApp(ctk.CTk):
     def __init__(self):
         super().__init__()
         db.init_db()
 
+        # [수정] 창 제목의 버전 표시 (지금은 v1.3 으로 남아 있다)
         self.title("개인정보 익명화 도구 v1.3")
         self.geometry("1100x720")
         self.minsize(900, 600)
@@ -59,6 +67,7 @@ class RenamekorApp(ctk.CTk):
     # ------------------------------------------------------------------
     # UI Builder
     # ------------------------------------------------------------------
+    # 탭 만들기
     def _build_ui(self):
         self.tabview = ctk.CTkTabview(self, anchor="nw")
         self.tabview.pack(fill="both", expand=True, padx=8, pady=8)
@@ -75,6 +84,7 @@ class RenamekorApp(ctk.CTk):
         self._refresh_result_runs()
 
     # ==================== 처리 탭 ====================
+    # 처리 탭: 폴더 선택, 가릴 항목 체크, 파일 목록, 진행 막대, 시작 버튼
     def _build_tab_process(self, parent):
         # --- Folder row ---
         folder_frame = ctk.CTkFrame(parent, fg_color="transparent")
@@ -107,6 +117,8 @@ class RenamekorApp(ctk.CTk):
         self._opt_company = ctk.BooleanVar(value=True)
         self._opt_extra = {k: ctk.BooleanVar(value=True)
                            for k in ('phone', 'email', 'account', 'bizno', 'car')}
+        # [수정] 체크박스는 이 목록에 있는 항목만 나온다. 생년월일(birth)·여권면허(idno)는
+        # 체크박스가 없어 항상 켜져 있다. 추가하려면 위 self._opt_extra 의 키 목록에 넣는다(한 줄 5개).
         boxes = {'name': self._opt_name, 'rrn': self._opt_rrn, 'address': self._opt_address,
                  'company': self._opt_company, **self._opt_extra}
         for i, (key, var) in enumerate(boxes.items()):
@@ -167,6 +179,7 @@ class RenamekorApp(ctk.CTk):
         self._file_hint.place(relx=0.5, rely=0.5, anchor="center")
 
     # ==================== 결과 탭 ====================
+    # 결과 탭: 실행 선택, 로그, 원복, 파일별 결과 카드
     def _build_tab_results(self, parent):
         top = ctk.CTkFrame(parent, fg_color="transparent")
         top.pack(fill="x", padx=10, pady=(10, 4))
@@ -210,6 +223,7 @@ class RenamekorApp(ctk.CTk):
         self._results_frame.pack(fill="both", expand=True, padx=10, pady=(4, 8))
         self._groups = []   # [(body_frame, arrow_label, header_text)]
 
+    # 모두 펼치기/접기
     def _set_all_groups(self, expand: bool):
         for body, arrow, _ in self._groups:
             body.pack_forget()
@@ -217,6 +231,7 @@ class RenamekorApp(ctk.CTk):
                 body.pack(fill="x", padx=(24, 4), pady=(0, 4))
             arrow.configure(text="▼" if expand else "▶")
 
+    # 카드 하나 펼치기/접기
     def _toggle_group(self, body, arrow):
         if body.winfo_manager():
             body.pack_forget()
@@ -226,6 +241,7 @@ class RenamekorApp(ctk.CTk):
             arrow.configure(text="▼")
 
     # ==================== 이력 탭 ====================
+    # 이력 탭: 왼쪽 실행 목록, 오른쪽 상세
     def _build_tab_history(self, parent):
         top = ctk.CTkFrame(parent, fg_color="transparent")
         top.pack(fill="x", padx=10, pady=(10, 4))
@@ -263,6 +279,7 @@ class RenamekorApp(ctk.CTk):
     # Event handlers
     # ------------------------------------------------------------------
     # ==================== 사용자 사전 탭 ====================
+    # 사용자 사전 탭: 항상 치환 / 제외
     def _build_tab_userdict(self, parent):
         self._ud = userdict.load()
         ctk.CTkLabel(parent, text="사전은 저장 즉시 반영되며 다음 실행부터 적용됩니다.",
@@ -306,6 +323,7 @@ class RenamekorApp(ctk.CTk):
         ctk.CTkButton(right, text="선택 삭제", width=90, font=FONT_NORMAL, command=self._ud_del_exclude, **theme.DANGER).pack(anchor="e", padx=10, pady=(0, 8))
         self._ud_refresh()
 
+    # 사전 목록 다시 그리기
     def _ud_refresh(self):
         self._ud_inc_list.delete(0, "end")
         for it in self._ud['include']:
@@ -350,6 +368,7 @@ class RenamekorApp(ctk.CTk):
         userdict.save(self._ud)
         self._ud_refresh()
 
+    # 입력 폴더를 고르면 출력 폴더를 "<입력>_익명화"로 제안한다.
     def _browse_input(self):
         folder = filedialog.askdirectory(title="입력 폴더 선택")
         if folder:
@@ -364,6 +383,7 @@ class RenamekorApp(ctk.CTk):
         if folder:
             self._out_folder_var.set(folder)
 
+    # 하위 폴더까지 지원 형식 파일 나열
     def _refresh_file_list(self):
         folder = self._in_folder_var.get()
         self._file_listbox.delete(0, "end")
@@ -381,6 +401,7 @@ class RenamekorApp(ctk.CTk):
             self._file_hint.place_forget()
         self._log_msg(f"파일 {len(files)}개 발견 ({', '.join(SUPPORTED_EXTENSIONS)})")
 
+    # 입력 검사 → 옵션 수집 → 실행기록 생성 → 작업 스레드 시작
     def _start_processing(self):
         in_folder = self._in_folder_var.get().strip()
         out_folder = self._out_folder_var.get().strip()
@@ -428,10 +449,14 @@ class RenamekorApp(ctk.CTk):
         )
         t.start()
 
+    # [알려진 문제] 표시만 바뀌고 처리는 끝까지 진행된다. 실제로 멈추려면 engine.run 의
+    # 파일 반복문에서 중지 여부를 확인하는 코드가 필요하다.
     def _stop_processing(self):
         self._running = False
         self._log_msg("⚠ 중지 요청 (현재 파일 완료 후 중단)")
 
+    # 별도 스레드에서 실행된다. [주의] 화면 조작은 반드시 self.after(0, …) 로 한다.
+    # [알려진 문제] 맨 아래 except 의 lambda 는 실행 시점에 e 가 이미 없어 오류 내용이 표시되지 않는다.
     def _run_worker(self, in_folder, out_folder, options, run_id):
         file_results = []
 
@@ -482,6 +507,7 @@ class RenamekorApp(ctk.CTk):
             self.after(0, lambda: self._log_msg(f"❌ 오류: {e}"))
             self.after(0, self._on_run_done)
 
+    # 버튼 복구, 목록 갱신, 로그 자동 저장, 결과 탭 이동
     def _on_run_done(self):
         self._running = False
         self._start_btn.configure(state="normal")
@@ -499,6 +525,7 @@ class RenamekorApp(ctk.CTk):
     # ------------------------------------------------------------------
     # Results tab
     # ------------------------------------------------------------------
+    # 최근 30회 실행을 선택 목록에 채운다.
     def _refresh_result_runs(self):
         runs = db.get_runs(limit=30)
         if not runs:
@@ -536,6 +563,7 @@ class RenamekorApp(ctk.CTk):
     # ------------------------------------------------------------------
     LOG_DIR = Path.home() / ".renamekor" / "logs"
 
+    # 로그 본문(탭 구분). [보안] 원문 개인정보가 들어간다.
     def _build_log_text(self, run_id) -> str:
         run, files, mapping = db.get_run_detail(run_id)
         cancelled = db.get_cancellations(run_id)
@@ -583,6 +611,7 @@ class RenamekorApp(ctk.CTk):
         path.write_text(self._build_log_text(run_id), encoding="utf-8-sig")
         return path
 
+    # 실행마다 사용자폴더/.renamekor/logs 에 저장
     def _auto_save_log(self, run_id):
         try:
             name = f"renamekor_run{run_id}_{datetime.now():%Y%m%d_%H%M%S}.log"
@@ -620,12 +649,15 @@ class RenamekorApp(ctk.CTk):
     # ------------------------------------------------------------------
     # 치환 취소(원복)
     # ------------------------------------------------------------------
+    # "전체" 버튼: 같은 단어를 모든 파일에서 같은 상태로
     def _toggle_word_everywhere(self, original, var):
         """한 줄의 상태를 기준으로, 같은 단어를 모든 파일에서 같은 상태로 맞춘다."""
         for (path, o), v in self._chk.items():
             if o == original:
                 v.set(var.get())
 
+    # 체크를 해제한 항목을 뺀 대응표로 해당 파일의 출력본만 다시 만든다.
+    # [주의] 원본 폴더의 파일이 그대로 있어야 한다.
     def _apply_reverts(self):
         run_id = getattr(self, '_viewed_run_id', None)
         if not run_id or not getattr(self, '_chk', None):
@@ -687,6 +719,8 @@ class RenamekorApp(ctk.CTk):
                 self._ud = ud
                 self._ud_refresh()
 
+    # 결과 카드 그리기. 실패 파일이 맨 위.
+    # [수정] 배지 문구·색은 badge, color, bg 분기. 안내 문구는 notes.append.
     def _load_result_view(self, run_id):
         self._viewed_run_id = run_id
         run, files, mapping = db.get_run_detail(run_id)
@@ -809,6 +843,7 @@ class RenamekorApp(ctk.CTk):
     # ------------------------------------------------------------------
     # History tab
     # ------------------------------------------------------------------
+    # 최근 100회
     def _refresh_history(self):
         runs = db.get_runs(limit=100)
         self._hist_listbox.delete(0, "end")
@@ -820,6 +855,7 @@ class RenamekorApp(ctk.CTk):
             self._hist_listbox.insert("end", label)
             self._hist_run_ids.append(r['id'])
 
+    # 선택한 실행의 상세 글 만들기
     def _on_hist_select(self, event):
         sel = self._hist_listbox.curselection()
         if not sel:
@@ -871,6 +907,7 @@ class RenamekorApp(ctk.CTk):
     # ------------------------------------------------------------------
     # Log helpers
     # ------------------------------------------------------------------
+    # 처리 탭 아래 로그창에 한 줄 추가
     def _log_msg(self, msg: str):
         self._log.configure(state="normal")
         self._log.insert("end", f"{msg}\n")

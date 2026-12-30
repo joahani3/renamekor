@@ -1,3 +1,4 @@
+# [검사 대상] 띄어 쓴 라벨·이름
 import os, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 

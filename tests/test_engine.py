@@ -1,3 +1,5 @@
+# [검사 대상] 탐지 정확도·오탐·치환 규칙. 실제로 틀렸던 사례를 여기에 쌓는다.
+# [실행] py -3.14 -m pytest tests
 import os, sys, tempfile, unittest, zipfile
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 

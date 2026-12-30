@@ -22,15 +22,18 @@ import ner
 import userdict
 from engine import AnonymizationEngine, folder_problem
 
+# 결과 상태. 값이 곧 결과 폴더 이름이자 확인목록의 상태 열이다.
 DONE, REVIEW, SCAN, FAILED = '완료', '확인필요', '스캔본', '실패'
 STATE_DIR = '_작업기록'
 REPORT = '확인목록.csv'
+# [수정] 저장 공간이 이보다 적으면 멈춘다.
 MIN_FREE_BYTES = 2 * 1024 ** 3
 
 _settings = {}
 
 
 # ------------------------------------------------------------------ 작업 프로세스
+# 작업 프로세스마다 한 번 실행. 프로세스가 여럿이라 AI 모델은 스레드 1개로 돌린다.
 def _init_worker(settings: dict):
     _settings.update(settings)
     ner.THREADS = 1
@@ -38,6 +41,8 @@ def _init_worker(settings: dict):
         ner.load()
 
 
+# 문서 1건 처리. [주의] 오류 메시지·기록에 원문 개인정보가 섞이지 않게 할 것
+# (그래서 예상 밖 오류는 예외 종류 이름만 남긴다).
 def process_one(rel: str) -> tuple:
     """(상대경로, 상태, 사유, 가린 항목 수, 걸린 초). 예외를 밖으로 던지지 않는다."""
     from readers import read_file
@@ -64,6 +69,7 @@ def process_one(rel: str) -> tuple:
         engine.analyze(text)
         mapping = engine.mapping
 
+        # [수정] '확인필요'로 보내는 조건을 늘리려면 여기에 추가
         notes = []
         if not mapping:
             notes.append('탐지 0건')
@@ -73,7 +79,8 @@ def process_one(rel: str) -> tuple:
 
         target = out_root / status / rel
         target.parent.mkdir(parents=True, exist_ok=True)
-        redact_pdf(str(src), str(target), mapping, engine.header_delete, dpi=_settings['dpi'])
+        redact_pdf(str(src), str(target), mapping, engine.header_delete, dpi=_settings['dpi'],
+                   searchable=_settings.get('searchable', False))
         return result(status, ', '.join(notes), len(mapping))
     except ScannedPage as e:
         return result(SCAN, str(e))
@@ -84,6 +91,7 @@ def process_one(rel: str) -> tuple:
 
 
 # ------------------------------------------------------------------ 작업 기록
+# 이어하기용 SQLite 기록. 파일 크기:수정시각(stamp)이 같으면 다시 처리하지 않는다.
 class State:
     def __init__(self, output: Path):
         (output / STATE_DIR).mkdir(parents=True, exist_ok=True)
@@ -124,6 +132,8 @@ def find_pdfs(root: Path):
 
 
 # ------------------------------------------------------------------ 실행
+# 프로세스 풀로 병렬 처리. 작업 프로세스가 죽으면(BrokenProcessPool)
+# 처리 중이던 문서를 하나씩 다시 돌려 원인 문서만 실패 처리한다.
 def run(settings: dict, workers: int, retry_failed=False, limit=0, say=print) -> dict:
     source, output = Path(settings['input']), Path(settings['output'])
     state = State(output)
@@ -203,6 +213,7 @@ def run(settings: dict, workers: int, retry_failed=False, limit=0, say=print) ->
     return totals
 
 
+# [수정] 명령줄 옵션 추가: add_argument → settings → process_one 순으로 연결. 일괄처리_사용법.txt 도 갱신.
 def main(argv=None) -> int:
     default_workers = max(1, (os.cpu_count() or 2) // 2)
     parser = argparse.ArgumentParser(prog='renamekor-batch', description='판결문 PDF 일괄 비실명 처리')
@@ -210,6 +221,7 @@ def main(argv=None) -> int:
     parser.add_argument('output', help='결과 폴더 (입력 폴더 바깥)')
     parser.add_argument('--workers', type=int, default=default_workers, help=f'동시 처리 수 (기본 {default_workers})')
     parser.add_argument('--dpi', type=int, default=150, help='결과 PDF 해상도 (기본 150, 높을수록 크고 선명)')
+    parser.add_argument('--searchable', action='store_true', help='글자를 검색·복사할 수 있는 PDF로 만들기')
     parser.add_argument('--limit', type=int, default=0, help='이번에 처리할 최대 건수 (시험용)')
     parser.add_argument('--retry-failed', action='store_true', help='실패한 문서를 다시 처리')
     parser.add_argument('--no-ner', action='store_true', help='AI 이름 인식 끄기')
@@ -230,7 +242,7 @@ def main(argv=None) -> int:
 
     words = userdict.load() if args.userdict else {'include': [], 'exclude': []}
     settings = {'input': str(Path(args.input).resolve()), 'output': str(Path(args.output).resolve()),
-                'dpi': args.dpi, 'ner': not args.no_ner,
+                'dpi': args.dpi, 'searchable': args.searchable, 'ner': not args.no_ner,
                 'include': words['include'], 'exclude': words['exclude']}
     totals = run(settings, max(1, args.workers), args.retry_failed, args.limit)
     return 1 if totals.get(FAILED) else 0

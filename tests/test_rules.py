@@ -1,3 +1,4 @@
+# [검사 대상] 재판예규 제1709호 규칙
 import os, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 

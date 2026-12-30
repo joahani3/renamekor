@@ -1,3 +1,4 @@
+# [검사 대상] 생년월일·여권·면허·주민번호 변형·줄임말
 import unittest
 
 from engine import AnonymizationEngine

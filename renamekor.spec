@@ -1,4 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
+# [GUI EXE 빌드 설정] py -m PyInstaller renamekor.spec --noconfirm
 import os
 from pathlib import Path
 
@@ -33,6 +34,7 @@ if not os.path.exists('models/ner/model.onnx'):
 datas += [('models/ner', 'models/ner')]
 datas += [d for c in pdfium for d in c[0]]
 
+# [주의] pathex 가 C:\coding\renamekor 로 고정. 'hwp5' 항목은 지금 코드에서 쓰지 않는다.
 a = Analysis(
     ['main.py'],
     pathex=['C:\\coding\\renamekor'],

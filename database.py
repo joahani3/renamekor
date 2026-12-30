@@ -4,6 +4,8 @@ import json
 from datetime import datetime
 from pathlib import Path
 
+# [보안] 이 DB에는 원문 개인정보가 평문으로 저장된다. 위치: 사용자폴더/.renamekor/history.db
+# [테이블] runs(실행) · file_results(파일별 결과) · mapping(원문↔가명) · cancellations(원복한 항목)
 DB_PATH = Path.home() / ".renamekor" / "history.db"
 
 
@@ -14,6 +16,7 @@ def get_connection():
     return conn
 
 
+# [주의] 열을 추가해도 기존 DB에는 반영되지 않는다(IF NOT EXISTS). ALTER TABLE 처리가 필요하다.
 def init_db():
     with get_connection() as conn:
         conn.executescript("""
@@ -58,6 +61,7 @@ def init_db():
         """)
 
 
+# 실행 시작 기록. 돌려주는 값은 실행번호.
 def create_run(input_folder: str, output_folder: str, options: dict) -> int:
     with get_connection() as conn:
         cur = conn.execute(
@@ -67,6 +71,7 @@ def create_run(input_folder: str, output_folder: str, options: dict) -> int:
         return cur.lastrowid
 
 
+# 실행 완료 기록
 def finish_run(run_id: int, total_files: int, processed_files: int, total_replacements: int):
     with get_connection() as conn:
         conn.execute(
@@ -75,6 +80,7 @@ def finish_run(run_id: int, total_files: int, processed_files: int, total_replac
         )
 
 
+# replacements 는 JSON 글자열로 저장한다.
 def save_file_result(run_id: int, filename: str, file_path: str, status: str,
                      error_msg: str = None, replacements: list = None):
     with get_connection() as conn:
@@ -85,6 +91,7 @@ def save_file_result(run_id: int, filename: str, file_path: str, status: str,
         )
 
 
+# 같은 실행의 같은 원문은 한 번만 저장
 def save_mapping(run_id: int, entity_type: str, original: str, anonymized: str):
     with get_connection() as conn:
         conn.execute(
@@ -93,6 +100,7 @@ def save_mapping(run_id: int, entity_type: str, original: str, anonymized: str):
         )
 
 
+# 최근 실행부터
 def get_runs(limit: int = 50):
     with get_connection() as conn:
         return conn.execute(
@@ -100,6 +108,7 @@ def get_runs(limit: int = 50):
         ).fetchall()
 
 
+# (실행, 파일목록, 대응표)
 def get_run_detail(run_id: int):
     with get_connection() as conn:
         run = conn.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
@@ -121,6 +130,7 @@ def get_cancellations(run_id: int) -> set:
         return {(r['file_path'], r['original']) for r in rows}
 
 
+# 해당 실행의 원복 목록을 통째로 바꿔 쓴다.
 def set_cancellations(run_id: int, pairs: set):
     with get_connection() as conn:
         conn.execute("DELETE FROM cancellations WHERE run_id=?", (run_id,))

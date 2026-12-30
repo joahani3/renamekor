@@ -1,3 +1,4 @@
+# [검사 대상] AI 이름 인식. 모델이 없으면 일부를 건너뛴다.
 import os, sys, unittest
 from unittest import mock
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))

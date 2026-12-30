@@ -15,10 +15,12 @@ STRIDE = 200    # 창을 겹쳐서, 경계에 걸린 이름도 온전히 한 번
 THREADS = 0     # 0은 자동. 여러 프로세스로 돌릴 때는 1로 둔다
 
 
+# 모델 파일 3개가 모두 있어야 사용 가능. models/ 는 git에 없으므로 따로 복사해야 한다.
 def available() -> bool:
     return all((MODEL_DIR / name).exists() for name in FILES)
 
 
+# 처음 한 번만 읽고 재사용한다.
 @lru_cache(maxsize=1)
 def _load():
     if not available():
@@ -41,6 +43,7 @@ def load():
     _load()
 
 
+# 글 한 조각을 모델에 넣고 B-/I- 표시를 이어 붙여 [종류, 시작, 끝]을 만든다.
 def _window_entities(chunk: str):
     import numpy as np
 
@@ -65,6 +68,7 @@ def _window_entities(chunk: str):
     return found
 
 
+# 긴 글은 WINDOW 글자씩 STRIDE 만큼 옮기며 겹쳐 읽는다.
 def find_entities(text: str):
     """[(종류, 원문 그대로의 글자)]. 종류: 'PS' 사람, 'OG' 기관, 'LC' 장소 등."""
     flat = text.replace('\n', ' ').replace('\r', ' ')   # 길이를 바꾸지 않아 위치가 유지된다

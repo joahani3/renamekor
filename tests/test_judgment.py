@@ -1,3 +1,4 @@
+# [검사 대상] 판결문 특유 표기(동·호수, 차량, 출력자 ID, 둥근 따옴표)
 import os, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 

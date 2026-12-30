@@ -1,6 +1,7 @@
 # renamekor 빌드 스크립트
 # 사용법: .\build.ps1
 
+# [주의] build 폴더 전체를 지운 뒤 GUI EXE 만 만든다(일괄처리기는 batch.spec 별도).
 $ErrorActionPreference = "Stop"
 $ProjectDir = $PSScriptRoot
 
@@ -29,6 +30,7 @@ Write-Host "  빌드 크기: ${sizeMB} MB" -ForegroundColor Green
 
 # 4. 압축 ZIP 생성 (설치파일 대용)
 Write-Host "[3/4] ZIP 패키지 생성..." -ForegroundColor Yellow
+# [수정] 압축 파일 이름의 버전 (지금 v1.0.0 으로 남아 있다)
 $zipName = "renamekor_v1.0.0_win64.zip"
 if (Test-Path $zipName) { Remove-Item $zipName -Force }
 Compress-Archive -Path $distPath -DestinationPath $zipName -CompressionLevel Optimal

@@ -4,6 +4,8 @@ from pathlib import Path
 from lxml import etree
 
 
+# [주의] 여기서 뽑는 글(extract_text)과 redact.py 가 위치를 찾는 글(get_textmap)은 같은 라이브러리의
+# 결과다. 추출 방식을 바꾸면 "가리지 못한 항목" 오류가 날 수 있으니 두 곳을 함께 확인한다.
 def read_pdf(file_path: str) -> str:
     """Extract text from PDF using pdfplumber."""
     import pdfplumber
@@ -16,6 +18,7 @@ def read_pdf(file_path: str) -> str:
     return "\n".join(text_parts)
 
 
+# XML을 따라 내려가며 글자를 모은다. 문단 끝은 줄바꿈, 표 칸 끝은 탭.
 def _hwpx_text(root) -> str:
     """문단(p)·표 셀(tc)·줄바꿈 경계를 살려서 텍스트 추출 (문단이 붙어 읽히는 문제 방지)."""
     parts = []
@@ -37,6 +40,7 @@ def _hwpx_text(root) -> str:
     return "".join(parts)
 
 
+# HWPX = ZIP 안의 XML. 본문은 Contents/section*.xml
 def read_hwpx(file_path: str) -> str:
     """Extract text from HWPX (ZIP+XML format)."""
     text_parts = []
@@ -68,6 +72,7 @@ def read_hwpx(file_path: str) -> str:
     return "\n".join(text_parts)
 
 
+# HWP 5.0 규격: 32 미만 코드는 제어문자이며 종류에 따라 2바이트 또는 16바이트를 차지한다.
 def _hwp_para_text(data: bytes) -> str:
     """HWPTAG_PARA_TEXT 레코드 본문(UTF-16LE)에서 제어문자를 걷어내고 텍스트만 추출."""
     out = []
@@ -91,6 +96,8 @@ def _hwp_para_text(data: bytes) -> str:
     return "".join(out)
 
 
+# HWP = OLE 복합문서. BodyText/Section* 를 (압축이면 풀고) 레코드 단위로 읽는다.
+# 레코드 머리 32비트: 아래 10비트 태그, 위 12비트 길이(0xFFF면 다음 4바이트가 실제 길이).
 def read_hwp(file_path: str) -> str:
     """HWP 5.x 바이너리에서 본문 텍스트 추출 (olefile + zlib, 외부 HWP 라이브러리 불필요)."""
     import struct
@@ -141,6 +148,7 @@ def read_hwp(file_path: str) -> str:
         ole.close()
 
 
+# [수정] 새 형식 추가: 여기 분기 + SUPPORTED_EXTENSIONS + writers.write_file 세 곳.
 def read_file(file_path: str) -> str:
     """Read any supported file and return plain text."""
     p = Path(file_path)

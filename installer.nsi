@@ -5,6 +5,7 @@ Unicode True
 
 !define APP_NAME      "개인정보 익명화 도구"
 !define APP_EXE       "renamekor.exe"
+; [수정] 버전을 올릴 때 version_info.txt, app.py 창 제목, build.ps1 도 함께
 !define APP_VERSION   "1.0.0"
 !define APP_DIR       "renamekor"
 !define PUBLISHER     ""

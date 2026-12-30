@@ -3,9 +3,11 @@ import json
 from pathlib import Path
 
 PATH = Path.home() / ".renamekor" / "userdict.json"
+# [수정] 새 항목 유형을 추가하면 여기와 app.TYPE_LABELS 에 함께 넣는다. 빠지면 사전에서 조용히 무시된다.
 TYPES = ['name', 'company', 'address', 'phone', 'email', 'account', 'bizno', 'car', 'rrn', 'birth', 'idno', 'stamp']
 
 
+# 파일이 없거나 깨졌으면 빈 사전
 def load() -> dict:
     try:
         d = json.loads(PATH.read_text(encoding='utf-8'))

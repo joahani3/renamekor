@@ -1,6 +1,7 @@
 """화면 색·글꼴. 밝은 '교정지' 테마: 색은 상태 표시에만 쓰고, 치환된 값은 검은 가림 막대로 보여준다."""
 import customtkinter as ctk
 
+# [수정] 화면 색은 여기서만 바꾼다.
 PAPER = '#C9CFD6'     # 창 바탕
 PANEL = '#DFE3E8'     # 탭 안쪽 작업 영역
 SHEET = '#F6F7F8'     # 읽고 쓰는 곳: 입력·목록·결과 카드
@@ -16,6 +17,7 @@ WARN_BG = '#FFF1D6'
 FAIL = '#B3261E'      # 실패
 FAIL_BG = '#FCE8E6'
 
+# [수정] 글꼴·크기
 FAMILY = 'Malgun Gothic'
 FONT_NORMAL = (FAMILY, 12)
 FONT_BOLD = (FAMILY, 12, 'bold')

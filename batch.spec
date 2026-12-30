@@ -1,5 +1,6 @@
 # -*- mode: python ; coding: utf-8 -*-
 """폐쇄망 PC로 복사해 쓰는 일괄처리기 (설치 불필요)."""
+# [수정] 일괄처리기에 새 라이브러리를 쓰면 아래 name 목록이나 hiddenimports 에 추가
 import os
 from PyInstaller.utils.hooks import collect_all
 

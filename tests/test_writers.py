@@ -1,3 +1,4 @@
+# [검사 대상] 출력 파일에 원문이 남지 않는지
 import os, sys, tempfile, unittest, zipfile
 from pathlib import Path
 from unittest import mock

@@ -7,9 +7,11 @@ from patterns import JOSA
 _HANGUL_ONLY = re.compile(r'^[가-힣]+$')
 
 # 2글자 단어 뒤에 붙어도 같은 단어로 보는 조사·접미
+# [수정] 2글자 이름 뒤에 이 말이 붙으면 같은 이름으로 보고 바꾼다.
 _SUFFIX = JOSA + '|님|씨|측|입니|였|이었|처럼|보다|마저|조차'
 
 
+# 원문 하나를 찾는 정규식. 탐지 건수와 치환이 같은 규칙을 쓰도록 모든 곳이 이것을 사용한다.
 @lru_cache(maxsize=4096)
 def _matcher(original: str):
     """2글자 순한글은 다른 단어의 일부일 수 있어 경계를 본다
@@ -38,6 +40,7 @@ def _combined(items: tuple):
     return re.compile('|'.join(pats)), [a for _, a in ordered]
 
 
+# 치환하지 않고 위치만 알려준다. PDF 가리기(redact.py)와 당사자란 판정에 사용.
 def apply_matches(text: str, mapping: dict):
     """치환될 자리: (시작, 끝, 원문, 가명)."""
     if not mapping:
@@ -48,6 +51,7 @@ def apply_matches(text: str, mapping: dict):
         yield m.start(), m.end(), originals[m.lastindex - 1], anons[m.lastindex - 1]
 
 
+# 텍스트·HWPX 치환.
 def apply_replacements(text: str, mapping: dict) -> str:
     if not mapping:
         return text
