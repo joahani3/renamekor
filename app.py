@@ -449,14 +449,13 @@ class RenamekorApp(ctk.CTk):
         )
         t.start()
 
-    # [알려진 문제] 표시만 바뀌고 처리는 끝까지 진행된다. 실제로 멈추려면 engine.run 의
-    # 파일 반복문에서 중지 여부를 확인하는 코드가 필요하다.
+    # 표시(_running)만 바꾸면 engine.run 이 파일 경계에서 이를 확인해 멈춘다.
     def _stop_processing(self):
         self._running = False
         self._log_msg("⚠ 중지 요청 (현재 파일 완료 후 중단)")
 
     # 별도 스레드에서 실행된다. [주의] 화면 조작은 반드시 self.after(0, …) 로 한다.
-    # [알려진 문제] 맨 아래 except 의 lambda 는 실행 시점에 e 가 이미 없어 오류 내용이 표시되지 않는다.
+    # [주의] except 의 e 는 블록이 끝나면 사라진다. after 의 lambda 에는 값을 미리 담아 넘긴다.
     def _run_worker(self, in_folder, out_folder, options, run_id):
         file_results = []
 
@@ -486,7 +485,8 @@ class RenamekorApp(ctk.CTk):
                                           'user_exclude': ud['exclude']})
             summary = engine.run(in_folder, out_folder,
                                   progress_cb=progress,
-                                  file_done_cb=file_done)
+                                  file_done_cb=file_done,
+                                  should_stop=lambda: not self._running)
 
             # Save mapping to DB
             for original, anonymized in summary['mapping'].items():
@@ -498,13 +498,13 @@ class RenamekorApp(ctk.CTk):
             db.finish_run(run_id, total_files, processed, summary['total_replacements'])
 
             self._last_results = summary
-            msg = f"완료: {processed}/{total_files}개 파일, 총 {summary['total_replacements']}건 치환"
+            msg = f"{'중지' if summary.get('stopped') else '완료'}: {processed}/{total_files}개 파일, 총 {summary['total_replacements']}건 치환"
             if processed < total_files:
                 msg += f" — {total_files - processed}개 파일은 익명화되지 않았습니다"
             self.after(0, lambda m=msg: self._log_msg(m))
             self.after(0, self._on_run_done)
         except Exception as e:
-            self.after(0, lambda: self._log_msg(f"❌ 오류: {e}"))
+            self.after(0, lambda m=f"❌ 오류: {e}": self._log_msg(m))
             self.after(0, self._on_run_done)
 
     # 버튼 복구, 목록 갱신, 로그 자동 저장, 결과 탭 이동

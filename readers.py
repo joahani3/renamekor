@@ -1,4 +1,5 @@
 """File readers for PDF, HWP, HWPX formats."""
+import re
 import zipfile
 from pathlib import Path
 from lxml import etree
@@ -45,18 +46,7 @@ def read_hwpx(file_path: str) -> str:
     """Extract text from HWPX (ZIP+XML format)."""
     text_parts = []
     with zipfile.ZipFile(file_path, 'r') as z:
-        # section files are like Contents/Section0.xml, etc.
-        section_files = sorted(
-            [n for n in z.namelist() if 'section' in n.lower() and n.endswith('.xml')],
-            key=lambda x: x
-        )
-        # Also check for body
-        body_files = [n for n in z.namelist() if 'Body' in n or 'body' in n]
-        targets = section_files + [b for b in body_files if b not in section_files]
-
-        if not targets:
-            # Try any XML file in Contents/
-            targets = [n for n in z.namelist() if n.startswith('Contents/') and n.endswith('.xml')]
+        targets = hwpx_body_names(z)
 
         for name in targets:
             try:
@@ -70,6 +60,24 @@ def read_hwpx(file_path: str) -> str:
                 continue
 
     return "\n".join(text_parts)
+
+
+def hwpx_body_names(z) -> list:
+    """본문이 담긴 XML 이름을 읽는 순서대로. 읽기와 쓰기(당사자란 판정)가 같은 순서를 써야 한다."""
+    # section files are like Contents/Section0.xml, etc.
+    section_files = sorted(
+        [n for n in z.namelist() if 'section' in n.lower() and n.endswith('.xml')],
+        key=lambda x: [int(t) if t.isdigit() else t for t in re.split(r'(\d+)', x)]   # section2 < section10
+    )
+    # Also check for body
+    body_files = [n for n in z.namelist() if 'Body' in n or 'body' in n]
+    targets = section_files + [b for b in body_files if b not in section_files]
+
+    if not targets:
+        # Try any XML file in Contents/
+        targets = [n for n in z.namelist() if n.startswith('Contents/') and n.endswith('.xml')]
+
+    return targets
 
 
 # HWP 5.0 규격: 32 미만 코드는 제어문자이며 종류에 따라 2바이트 또는 16바이트를 차지한다.

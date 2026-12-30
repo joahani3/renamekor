@@ -445,8 +445,11 @@ class AnonymizationEngine:
     # ------------------------------------------------------------------
     # 1차 통과: 모든 파일을 먼저 읽어 대응표를 완성한다.
     # 탐지 중 오류가 난 파일은 _scan_errors 에 적고, process_file 에서 실패 처리한다(유출 방지).
-    def scan_files(self, file_paths: List[str], progress_cb: Callable = None):
+    def scan_files(self, file_paths: List[str], progress_cb: Callable = None,
+                   should_stop: Callable = None):
         for i, fp in enumerate(file_paths):
+            if should_stop and should_stop():
+                break
             try:
                 text = read_file(fp)
             except Exception:
@@ -495,13 +498,14 @@ class AnonymizationEngine:
         return total, replacements
 
     # GUI가 부르는 진입점. 스캔 → 처리 두 단계.
-    # [주의] 중간에 멈추는 장치가 없다. GUI '중지' 버튼은 이 함수를 멈추지 못한다
-    #        (docs/요구사항_분석서.md '알려진 문제').
+    # 중지: should_stop()이 True면 파일 경계에서 멈춘다. 처리하지 못한 파일은 '실패'로 남긴다.
+    # [주의] 스캔 중에 멈추면 대응표가 불완전하므로 한 파일도 출력하지 않는다.
     def run(self,
             input_folder: str,
             output_folder: str,
             progress_cb: Callable = None,
-            file_done_cb: Callable = None) -> dict:
+            file_done_cb: Callable = None,
+            should_stop: Callable = None) -> dict:
         in_p  = Path(input_folder)
         out_p = Path(output_folder)
         problem = folder_problem(input_folder, output_folder)
@@ -523,13 +527,23 @@ class AnonymizationEngine:
             progress_cb(0, len(files), '', 'scan_start')
         self.scan_files(file_paths, progress_cb=lambda i, n, name, _: (
             progress_cb(i, n * 2, f"[스캔] {name}", 'scan') if progress_cb else None
-        ))
+        ), should_stop=should_stop)
+        # 스캔 중에 한 번이라도 중지되면 끝까지 중지 상태로 본다
+        stopped = bool(should_stop and should_stop())
 
         results = []
         total_replacements = 0
         for i, fp in enumerate(file_paths):
             rel = Path(fp).relative_to(in_p)
             out_file = str(out_p / rel)
+
+            stopped = stopped or bool(should_stop and should_stop())
+            if stopped:
+                result = {'filename': rel.name, 'path': str(rel), 'status': 'error',
+                          'error': '중지하여 처리하지 않았습니다', 'replacements': [], 'count': 0}
+                if file_done_cb: file_done_cb(result)
+                results.append(result)
+                continue
 
             if progress_cb:
                 progress_cb(len(files) + i, len(files) * 2, f"[처리] {rel.name}", 'write')
@@ -555,6 +569,7 @@ class AnonymizationEngine:
             'mapping': self.mapping,
             'type_map': self.type_map,
             'total_replacements': total_replacements,
+            'stopped': stopped,
         }
 
 
